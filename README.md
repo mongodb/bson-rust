@@ -48,6 +48,8 @@ Note that if you are using `bson` through the `mongodb` crate, you do not need t
 | Feature      | Description                                                                                                 | Extra dependencies | Default |
 | :----------- | :---------------------------------------------------------------------------------------------------------- | :----------------- | :------ |
 | `chrono-0_4` | Enable support for v0.4 of the [`chrono`](https://docs.rs/chrono/0.4) crate in the public API.              | n/a                | no      |
+| `jiff-0_2`   | Enable support for v0.2 of the [`jiff`](https://docs.rs/jiff/0.2) crate in the public API.                  | `jiff`             | no      |
+| `jiff-1`     | Enable support for v1.x of the [`jiff`](https://docs.rs/jiff/1.x) crate in the public API.                  | `jiff`             | no      |
 | `uuid-1`     | Enable support for v1.x of the [`uuid`](https://docs.rs/uuid/1.0) crate in the public API.                  | n/a                | no      |
 | `time-0_3`   | Enable support for v0.3 of the [`time`](https://docs.rs/time/0.3) crate in the public API.                  | n/a                | no      |
 | `serde_with-3` | Enable [`serde_with`](https://docs.rs/serde_with/3.x) type conversion utilities in the public API. | `serde_with`         | no      |

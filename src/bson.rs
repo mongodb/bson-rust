@@ -513,6 +513,13 @@ impl From<jiff::Timestamp> for Bson {
     }
 }
 
+#[cfg(feature = "jiff-1")]
+impl From<jiff_1::Timestamp> for Bson {
+    fn from(a: jiff_1::Timestamp) -> Bson {
+        Bson::DateTime(crate::DateTime::from(a))
+    }
+}
+
 #[cfg(feature = "uuid-1")]
 impl From<uuid::Uuid> for Bson {
     fn from(uuid: uuid::Uuid) -> Self {

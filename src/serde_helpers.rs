@@ -127,6 +127,8 @@ pub mod object_id {
 ///   [`crate::DateTime`].
 /// - [`datetime::FromJiff02Timestamp`] — converts a [`jiff::Timestamp`] to and from a
 ///   [`crate::DateTime`].
+/// - [`datetime::FromJiff1Timestamp`] — converts a [`jiff_1::Timestamp`] to and from a
+///   [`crate::DateTime`].
 /// - [`datetime::FromTime03OffsetDateTime`] — converts a [`time::OffsetDateTime`] to and from a
 ///   [`crate::DateTime`].
 pub mod datetime {
@@ -297,6 +299,33 @@ pub mod datetime {
         },
         |bson_date: DateTime| -> Result<jiff::Timestamp, String> {
             Ok(bson_date.to_jiff())
+        }
+    );
+
+    #[cfg(feature = "jiff-1")]
+    serde_conv_doc!(
+        /// Converts a [`jiff_1::Timestamp`] to and from a [`DateTime`].
+        /// ```rust
+        /// # #[cfg(all(feature = "jiff-1", feature = "serde_with-3"))]
+        /// # {
+        /// use bson::serde_helpers::datetime;
+        /// use serde::{Serialize, Deserialize};
+        /// use serde_with::serde_as;
+        /// #[serde_as]
+        /// #[derive(Serialize, Deserialize)]
+        /// struct Event {
+        ///     #[serde_as(as = "datetime::FromJiff1Timestamp")]
+        ///     pub date: jiff_1::Timestamp,
+        /// }
+        /// # }
+        /// ```
+        pub FromJiff1Timestamp,
+        jiff_1::Timestamp,
+        |jiff_ts: &jiff_1::Timestamp| -> Result<DateTime, String> {
+            Ok(DateTime::from_jiff_1(*jiff_ts))
+        },
+        |bson_date: DateTime| -> Result<jiff_1::Timestamp, String> {
+            Ok(bson_date.to_jiff_1())
         }
     );
 

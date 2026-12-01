@@ -227,6 +227,13 @@ impl crate::DateTime {
         Self::from_millis(ts.as_millisecond())
     }
 
+    /// Convert the given [`jiff_1::Timestamp`] into a [`bson::DateTime`](DateTime), truncating it
+    /// to millisecond precision.
+    #[cfg(feature = "jiff-1")]
+    pub fn from_jiff_1(ts: jiff_1::Timestamp) -> Self {
+        Self::from_millis(ts.as_millisecond())
+    }
+
     /// Returns a builder used to construct a [`DateTime`] from a given year, month,
     /// day, and optionally, an hour, minute, second and millisecond, which default to
     /// 0 if not explicitly set.
@@ -287,6 +294,32 @@ impl crate::DateTime {
                 jiff::Timestamp::MIN
             } else {
                 jiff::Timestamp::MAX
+            }
+        })
+    }
+
+    /// Convert this [`DateTime`] to a [`jiff_1::Timestamp`].
+    ///
+    /// Note: Not every BSON datetime can be represented as a [`jiff_1::Timestamp`]. For such
+    /// dates, [`jiff_1::Timestamp::MIN`] or [`jiff_1::Timestamp::MAX`] will be returned, whichever
+    /// is closer.
+    ///
+    /// ```
+    /// let bson_dt = bson::DateTime::now();
+    /// let jiff_ts = bson_dt.to_jiff_1();
+    /// assert_eq!(bson_dt.timestamp_millis(), jiff_ts.as_millisecond());
+    ///
+    /// let big = bson::DateTime::from_millis(i64::MAX);
+    /// let jiff_big = big.to_jiff_1();
+    /// assert_eq!(jiff_big, jiff_1::Timestamp::MAX)
+    /// ```
+    #[cfg(feature = "jiff-1")]
+    pub fn to_jiff_1(self) -> jiff_1::Timestamp {
+        jiff_1::Timestamp::from_millisecond(self.0).unwrap_or({
+            if self.0 < 0 {
+                jiff_1::Timestamp::MIN
+            } else {
+                jiff_1::Timestamp::MAX
             }
         })
     }
@@ -512,6 +545,20 @@ impl From<crate::DateTime> for jiff::Timestamp {
 impl From<jiff::Timestamp> for crate::DateTime {
     fn from(x: jiff::Timestamp) -> Self {
         Self::from_jiff(x)
+    }
+}
+
+#[cfg(feature = "jiff-1")]
+impl From<crate::DateTime> for jiff_1::Timestamp {
+    fn from(bson_dt: DateTime) -> Self {
+        bson_dt.to_jiff_1()
+    }
+}
+
+#[cfg(feature = "jiff-1")]
+impl From<jiff_1::Timestamp> for crate::DateTime {
+    fn from(x: jiff_1::Timestamp) -> Self {
+        Self::from_jiff_1(x)
     }
 }
 
