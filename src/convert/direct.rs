@@ -79,8 +79,34 @@ impl IntoBsonBytes<Direct> for RawDocumentBuf {
     }
 }
 
+impl IntoElementBytes<Direct> for RawDocumentBuf {
+    fn element_type(&self) -> ElementType {
+        ElementType::EmbeddedDocument
+    }
+
+    fn append_element_bytes(self, bytes: &mut Vec<u8>) -> Result<()> {
+        bytes.extend(self.as_bytes());
+        Ok(())
+    }
+
+    fn into_element_bytes(self) -> Result<Vec<u8>> {
+        Ok(self.into_bytes())
+    }
+}
+
 impl IntoBsonBytes<Direct> for &RawDocumentBuf {
     fn append_bson_bytes(self, bytes: &mut Vec<u8>) -> Result<()> {
+        bytes.extend(self.as_bytes());
+        Ok(())
+    }
+}
+
+impl IntoElementBytes<Direct> for &RawDocumentBuf {
+    fn element_type(&self) -> ElementType {
+        ElementType::EmbeddedDocument
+    }
+
+    fn append_element_bytes(self, bytes: &mut Vec<u8>) -> Result<()> {
         bytes.extend(self.as_bytes());
         Ok(())
     }
@@ -308,3 +334,99 @@ impl<'a> FromElementBytes<'a, Direct> for Bson {
 }
 
 impl FromElementBytesOwned<Direct> for Bson {}
+
+// &str
+
+impl IntoElementBytes<Direct> for &str {
+    fn element_type(&self) -> ElementType {
+        ElementType::String
+    }
+
+    fn append_element_bytes(self, bytes: &mut Vec<u8>) -> Result<()> {
+        RawBsonRef::String(self).append_element_bytes(bytes)
+    }
+}
+
+impl<'a> FromElementBytes<'a, Direct> for &'a str {
+    fn from_element_bytes(el_type: ElementType, bytes: &'a [u8]) -> Result<Self> {
+        if el_type != ElementType::String {
+            return Err(Error::unexpected_element_type(el_type));
+        }
+        match RawValue::new(el_type, bytes).parse()? {
+            RawBsonRef::String(s) => Ok(s),
+            other => Err(Error::unexpected_element_type(other.element_type())),
+        }
+    }
+}
+
+// i32
+
+impl IntoElementBytes<Direct> for i32 {
+    fn element_type(&self) -> ElementType {
+        ElementType::Int32
+    }
+
+    fn append_element_bytes(self, bytes: &mut Vec<u8>) -> Result<()> {
+        RawBsonRef::Int32(self).append_element_bytes(bytes)
+    }
+}
+
+impl IntoElementBytes<Direct> for &i32 {
+    fn element_type(&self) -> ElementType {
+        ElementType::Int32
+    }
+
+    fn append_element_bytes(self, bytes: &mut Vec<u8>) -> Result<()> {
+        RawBsonRef::Int32(*self).append_element_bytes(bytes)
+    }
+}
+
+impl<'a> FromElementBytes<'a, Direct> for i32 {
+    fn from_element_bytes(el_type: ElementType, bytes: &'a [u8]) -> Result<Self> {
+        if el_type != ElementType::Int32 {
+            return Err(Error::unexpected_element_type(el_type));
+        }
+        match RawValue::new(el_type, bytes).parse()? {
+            RawBsonRef::Int32(i) => Ok(i),
+            other => Err(Error::unexpected_element_type(other.element_type())),
+        }
+    }
+}
+
+impl FromElementBytesOwned<Direct> for i32 {}
+
+// bool
+
+impl IntoElementBytes<Direct> for bool {
+    fn element_type(&self) -> ElementType {
+        ElementType::Boolean
+    }
+
+    fn append_element_bytes(self, bytes: &mut Vec<u8>) -> Result<()> {
+        RawBsonRef::Boolean(self).append_element_bytes(bytes)
+    }
+}
+
+impl IntoElementBytes<Direct> for &bool {
+    fn element_type(&self) -> ElementType {
+        ElementType::Boolean
+    }
+
+    fn append_element_bytes(self, bytes: &mut Vec<u8>) -> Result<()> {
+        RawBsonRef::Boolean(*self).append_element_bytes(bytes)
+    }
+}
+
+impl<'a> FromElementBytes<'a, Direct> for bool {
+    fn from_element_bytes(el_type: ElementType, bytes: &'a [u8]) -> Result<Self> {
+        if el_type != ElementType::Boolean {
+            return Err(Error::unexpected_element_type(el_type));
+        }
+        match RawValue::new(el_type, bytes).parse()? {
+            RawBsonRef::Boolean(i) => Ok(i),
+            other => Err(Error::unexpected_element_type(other.element_type())),
+        }
+    }
+}
+
+impl FromElementBytesOwned<Direct> for bool {}
