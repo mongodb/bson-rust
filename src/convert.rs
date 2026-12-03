@@ -50,6 +50,8 @@ mod test;
 
 use crate::error::Result;
 
+pub use element::{ElementFormat, FromElementBytes, FromElementBytesOwned, IntoElementBytes};
+
 #[cfg(feature = "unstable-convert-direct")]
 pub use direct::Direct;
 

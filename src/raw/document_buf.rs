@@ -239,6 +239,53 @@ impl RawDocumentBuf {
             .buffer()
             .extend_from_slice(&other[4..other.len() - 1]);
     }
+
+    /// Append a key value pair to the end of the document without checking to see if
+    /// the key already exists.
+    ///
+    /// BSON with duplicate keys is permitted by the BSON specification, but it may result in errors
+    /// when communicating with MongoDB.
+    ///
+    /// Keys can be a [`&CStr`](crate::raw::CStr) or [`CString`](crate::raw::CString).
+    ///
+    /// Values can be any type that can be converted to BSON element bytes; see
+    /// [IntoElementBytes](crate::convert::IntoElementBytes) for details.
+    /// ```
+    /// # use bson::error::Error;
+    /// use bson::{Document, doc, raw::{cstr, RawBsonRef, RawDocumentBuf}};
+    ///
+    /// let mut doc = RawDocumentBuf::new();
+    /// // `&str` and `i32` both convert to BSON value bytes
+    /// doc.append_element(cstr!("a string"), "some string");
+    /// doc.append_element(cstr!("an integer"), 12_i32);
+    ///
+    /// let mut subdoc = RawDocumentBuf::new();
+    /// subdoc.append_element(cstr!("a key"), true);
+    /// doc.append_element(cstr!("a borrowed document"), &subdoc);
+    /// doc.append_element(cstr!("an owned document"), subdoc);
+    ///
+    /// let expected = doc! {
+    ///     "a string": "some string",
+    ///     "an integer": 12_i32,
+    ///     "a borrowed document": { "a key": true },
+    ///     "an owned document": { "a key": true },
+    /// };
+    ///
+    /// assert_eq!(Document::try_from(doc)?, expected);
+    /// # Ok::<(), Error>(())
+    /// ```
+    #[cfg(feature = "unstable-convert")]
+    pub fn append_element<F: crate::convert::element::ElementFormat>(
+        &mut self,
+        key: impl AsRef<CStr>,
+        value: impl crate::convert::IntoElementBytes<F>,
+    ) -> Result<()> {
+        self.data.pop();
+        let key = key.as_ref();
+        let mut writer = DocWriter::resume(&mut self.data, 0);
+        writer.append_key(value.element_type(), key);
+        value.append_element_bytes(writer.buffer())
+    }
 }
 
 impl<K: AsRef<CStr>, B: BindRawBsonRef> FromIterator<(K, B)> for RawDocumentBuf {
