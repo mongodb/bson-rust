@@ -277,7 +277,7 @@ impl IntoElementBytes<Direct> for RawBson {
 
 impl IntoElementBytes<Direct> for &RawBson {
     fn element_type(&self) -> ElementType {
-        RawBson::element_type(&self)
+        RawBson::element_type(self)
     }
 
     fn append_element_bytes(self, bytes: &mut Vec<u8>) -> Result<()> {
