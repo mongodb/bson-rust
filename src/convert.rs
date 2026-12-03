@@ -40,6 +40,7 @@
 //! ```
 #[cfg(feature = "unstable-convert-direct")]
 pub mod direct;
+pub mod element;
 #[cfg(feature = "unstable-convert-facet")]
 pub mod facet;
 #[cfg(feature = "unstable-convert-serde")]
@@ -83,7 +84,7 @@ pub trait FromBsonBytes<'a, F: Format>: Sized {
 pub trait FromBsonBytesOwned<F: Format>: for<'a> FromBsonBytes<'a, F> {
     /// Construct a value by consuming an owned buffer of BSON bytes.
     fn from_bson_bytes_owned(bytes: Vec<u8>) -> Result<Self> {
-        Self::from_bson_bytes(&bytes[..])
+        Self::from_bson_bytes(&bytes)
     }
 }
 
