@@ -2,11 +2,14 @@
 
 use crate::{error::Result, spec::ElementType};
 
-/// This type can be converted into BSON bytes with a specific element type.
-pub trait IntoElementBytes<F: ElementFormat>: Sized {
+/// Values of this type have a corrsponding BSON element type.
+pub trait HasElementType {
     /// The type of BSON element that corresponds to this value.
     fn element_type(&self) -> ElementType;
+}
 
+/// This type can be converted into BSON bytes with a specific element type.
+pub trait IntoElementBytes<F: ElementFormat>: Sized + HasElementType {
     /// Append the BSON element bytes representing this value to the end of a buffer.  The buffer
     /// will be unchanged on failure.
     fn append_element_bytes(self, bytes: &mut Vec<u8>) -> Result<()>;
@@ -61,5 +64,83 @@ pub trait ElementFormat: Sized {
         bytes: Vec<u8>,
     ) -> Result<V> {
         V::from_element_bytes_owned(el_type, bytes)
+    }
+}
+
+impl HasElementType for &crate::RawDocument {
+    fn element_type(&self) -> ElementType {
+        ElementType::EmbeddedDocument
+    }
+}
+
+impl HasElementType for crate::RawDocumentBuf {
+    fn element_type(&self) -> ElementType {
+        ElementType::EmbeddedDocument
+    }
+}
+
+impl HasElementType for &crate::RawDocumentBuf {
+    fn element_type(&self) -> ElementType {
+        ElementType::EmbeddedDocument
+    }
+}
+
+impl HasElementType for crate::RawBsonRef<'_> {
+    fn element_type(&self) -> ElementType {
+        self.element_type()
+    }
+}
+
+impl HasElementType for crate::RawBson {
+    fn element_type(&self) -> ElementType {
+        self.element_type()
+    }
+}
+
+impl HasElementType for &crate::RawBson {
+    fn element_type(&self) -> ElementType {
+        crate::RawBson::element_type(self)
+    }
+}
+
+impl HasElementType for crate::Bson {
+    fn element_type(&self) -> ElementType {
+        self.element_type()
+    }
+}
+
+impl HasElementType for &crate::Bson {
+    fn element_type(&self) -> ElementType {
+        crate::Bson::element_type(self)
+    }
+}
+
+impl HasElementType for &str {
+    fn element_type(&self) -> ElementType {
+        ElementType::String
+    }
+}
+
+impl HasElementType for i32 {
+    fn element_type(&self) -> ElementType {
+        ElementType::Int32
+    }
+}
+
+impl HasElementType for &i32 {
+    fn element_type(&self) -> ElementType {
+        ElementType::Int32
+    }
+}
+
+impl HasElementType for bool {
+    fn element_type(&self) -> ElementType {
+        ElementType::Boolean
+    }
+}
+
+impl HasElementType for &bool {
+    fn element_type(&self) -> ElementType {
+        ElementType::Boolean
     }
 }
