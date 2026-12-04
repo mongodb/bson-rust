@@ -7,6 +7,7 @@ use std::{
 use crate::{
     Document,
     raw::{CStr, doc_writer::DocWriter},
+    spec::ElementType,
 };
 
 use super::{RawBsonRef, RawDocument, RawIter, Result, bson::RawBson, iter::Iter};
@@ -201,12 +202,12 @@ impl RawDocumentBuf {
     /// # Ok::<(), Error>(())
     /// ```
     pub fn append(&mut self, key: impl AsRef<CStr>, value: impl BindRawBsonRef) {
-        self.data.pop();
+        let mut guard = AppendGuard::new(&mut self.data);
         let key = key.as_ref();
         value.bind(|value_ref| {
-            let mut writer = DocWriter::resume(&mut self.data, 0);
-            writer.append_key(value_ref.element_type(), key);
-            value_ref.append_to(writer.buffer());
+            guard.append_key(value_ref.element_type(), key);
+            value_ref.append_to(guard.data);
+            guard.commit();
         });
     }
 
@@ -249,7 +250,8 @@ impl RawDocumentBuf {
     /// Keys can be a [`&CStr`](crate::raw::CStr) or [`CString`](crate::raw::CString).
     ///
     /// Values can be any type that can be converted to BSON element bytes; see
-    /// [IntoElementBytes](crate::convert::IntoElementBytes) for details.
+    /// [IntoElementBytes](crate::convert::IntoElementBytes) for details.  If the conversion fails,
+    /// this document will be unchanged.
     /// ```
     /// # use bson::error::Error;
     /// use bson::{Document, doc, raw::{cstr, RawBsonRef, RawDocumentBuf}};
@@ -280,11 +282,43 @@ impl RawDocumentBuf {
         key: impl AsRef<CStr>,
         value: impl crate::convert::IntoElementBytes<F>,
     ) -> Result<()> {
-        self.data.pop();
-        let key = key.as_ref();
-        let mut writer = DocWriter::resume(&mut self.data, 0);
-        writer.append_key(value.element_type(), key);
-        value.append_element_bytes(writer.buffer())
+        let mut guard = AppendGuard::new(&mut self.data);
+        guard.append_key(value.element_type(), key.as_ref());
+        value.append_element_bytes(guard.data)?;
+        guard.commit();
+        Ok(())
+    }
+}
+
+struct AppendGuard<'a> {
+    data: &'a mut Vec<u8>,
+    old_len: usize,
+}
+
+impl<'a> AppendGuard<'a> {
+    fn new(data: &'a mut Vec<u8>) -> Self {
+        data.pop();
+        let old_len = data.len();
+        Self { data, old_len }
+    }
+
+    fn append_key(&mut self, el_type: ElementType, name: &CStr) {
+        self.data.push(el_type as u8);
+        name.append_to(self.data);
+    }
+
+    fn commit(self) {
+        self.data.push(0);
+        let len = (self.data.len() as i32).to_le_bytes();
+        self.data[0..4].copy_from_slice(&len);
+        std::mem::forget(self);
+    }
+}
+
+impl Drop for AppendGuard<'_> {
+    fn drop(&mut self) {
+        self.data.truncate(self.old_len);
+        self.data.push(0);
     }
 }
 

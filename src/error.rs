@@ -290,6 +290,7 @@ impl Error {
         matches!(self.kind, ErrorKind::RecursionLimit { .. })
     }
 
+    #[cfg(feature = "unstable-convert-direct")]
     pub(crate) fn unexpected_element_type(el_type: ElementType) -> Self {
         ErrorKind::UnexpectedElementType { el_type }.into()
     }
