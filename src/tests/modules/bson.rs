@@ -314,6 +314,15 @@ fn from_external_datetime() {
         let from_jiff = DateTime::from(now);
         assert_millisecond_precision(from_jiff);
     }
+    #[cfg(feature = "jiff-1")]
+    {
+        let now = jiff_1::Timestamp::now();
+        let bson = Bson::from(now);
+        assert_millisecond_precision(bson.as_datetime().unwrap().to_owned());
+
+        let from_jiff = DateTime::from(now);
+        assert_millisecond_precision(from_jiff);
+    }
 
     let no_subsec_millis = datetime!(2014-11-28 12:00:09 UTC);
     let dt = DateTime::from_time_0_3(no_subsec_millis);
@@ -341,6 +350,17 @@ fn from_external_datetime() {
     #[cfg(feature = "jiff-0_2")]
     {
         let no_subsec_millis: jiff::Timestamp = "2014-11-28T12:00:09Z".parse().unwrap();
+        let dt = DateTime::from(no_subsec_millis);
+        assert_millisecond_precision(dt);
+        assert_subsec_millis(dt, 0);
+
+        let bson = Bson::from(dt);
+        assert_millisecond_precision(bson.as_datetime().unwrap().to_owned());
+        assert_subsec_millis(bson.as_datetime().unwrap().to_owned(), 0);
+    }
+    #[cfg(feature = "jiff-1")]
+    {
+        let no_subsec_millis: jiff_1::Timestamp = "2014-11-28T12:00:09Z".parse().unwrap();
         let dt = DateTime::from(no_subsec_millis);
         assert_millisecond_precision(dt);
         assert_subsec_millis(dt, 0);
@@ -381,6 +401,17 @@ fn from_external_datetime() {
         #[cfg(feature = "jiff-0_2")]
         {
             let jiff_ts: jiff::Timestamp = s.parse().unwrap();
+            let dt = DateTime::from(jiff_ts);
+            assert_millisecond_precision(dt);
+            assert_subsec_millis(dt, 123);
+
+            let bson = Bson::from(jiff_ts);
+            assert_millisecond_precision(bson.as_datetime().unwrap().to_owned());
+            assert_subsec_millis(bson.as_datetime().unwrap().to_owned(), 123);
+        }
+        #[cfg(feature = "jiff-1")]
+        {
+            let jiff_ts: jiff_1::Timestamp = s.parse().unwrap();
             let dt = DateTime::from(jiff_ts);
             assert_millisecond_precision(dt);
             assert_subsec_millis(dt, 123);
@@ -454,6 +485,59 @@ fn from_external_datetime() {
 
         let bdt = DateTime::MIN;
         assert_eq!(bdt.to_jiff(), jiff::Timestamp::MIN);
+    }
+    #[cfg(feature = "jiff-1")]
+    {
+        let bdt = DateTime::from(jiff_1::Timestamp::MAX);
+        assert_eq!(
+            bdt.to_jiff_1().as_millisecond(),
+            jiff_1::Timestamp::MAX.as_millisecond()
+        );
+
+        let bdt = DateTime::from(jiff_1::Timestamp::MIN);
+        assert_eq!(
+            bdt.to_jiff_1().as_millisecond(),
+            jiff_1::Timestamp::MIN.as_millisecond()
+        );
+
+        let bdt = DateTime::MAX;
+        assert_eq!(bdt.to_jiff_1(), jiff_1::Timestamp::MAX);
+
+        let bdt = DateTime::MIN;
+        assert_eq!(bdt.to_jiff_1(), jiff_1::Timestamp::MIN);
+
+        // jiff 0.2 saturates this to `Timestamp::MAX`: it rejects milliseconds in the last second
+        // of its range, jiff 1 accepts them.
+        let bdt = DateTime::from_millis(253_402_207_200_500);
+        assert_eq!(bdt.to_jiff_1().as_millisecond(), 253_402_207_200_500);
+    }
+}
+
+#[test]
+#[cfg(feature = "jiff-1")]
+fn jiff_1_pre_epoch_sub_millisecond() {
+    for (s, millis) in [
+        ("1969-12-31T23:59:59.9995Z", 0),
+        ("1969-12-31T23:59:58.7654321Z", -1234),
+        ("1960-01-01T00:00:00.000000001Z", -315_619_199_999),
+        ("1970-01-01T00:00:00.0009Z", 0),
+        ("2014-11-28T12:00:09.123999Z", 1_417_176_009_123),
+    ] {
+        let ts: jiff_1::Timestamp = s.parse().unwrap();
+        let dt = DateTime::from_jiff_1(ts);
+        assert_eq!(dt.timestamp_millis(), millis, "{s}");
+        assert_eq!(dt.to_jiff_1().as_millisecond(), millis, "{s}");
+
+        #[cfg(feature = "jiff-0_2")]
+        {
+            let ts_0_2: jiff::Timestamp = s.parse().unwrap();
+            assert_eq!(DateTime::from_jiff(ts_0_2), dt, "{s}");
+            assert_eq!(
+                dt.to_jiff().as_nanosecond(),
+                dt.to_jiff_1().as_nanosecond(),
+                "{s}"
+            );
+        }
     }
 }
 
