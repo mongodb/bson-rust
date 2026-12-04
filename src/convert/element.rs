@@ -67,80 +67,31 @@ pub trait ElementFormat: Sized {
     }
 }
 
-impl HasElementType for &crate::RawDocument {
-    fn element_type(&self) -> ElementType {
-        ElementType::EmbeddedDocument
+macro_rules! has_element_type {
+    ($($t:ty { |$s:pat_param| $e:expr }),+ $(,)?) => {
+        $(
+            impl HasElementType for $t {
+                fn element_type(&self) -> ElementType {
+                    let $s = self;
+                    $e
+                }
+            }
+        )+
     }
 }
 
-impl HasElementType for crate::RawDocumentBuf {
-    fn element_type(&self) -> ElementType {
-        ElementType::EmbeddedDocument
-    }
-}
-
-impl HasElementType for &crate::RawDocumentBuf {
-    fn element_type(&self) -> ElementType {
-        ElementType::EmbeddedDocument
-    }
-}
-
-impl HasElementType for crate::RawBsonRef<'_> {
-    fn element_type(&self) -> ElementType {
-        self.element_type()
-    }
-}
-
-impl HasElementType for crate::RawBson {
-    fn element_type(&self) -> ElementType {
-        self.element_type()
-    }
-}
-
-impl HasElementType for &crate::RawBson {
-    fn element_type(&self) -> ElementType {
-        crate::RawBson::element_type(self)
-    }
-}
-
-impl HasElementType for crate::Bson {
-    fn element_type(&self) -> ElementType {
-        self.element_type()
-    }
-}
-
-impl HasElementType for &crate::Bson {
-    fn element_type(&self) -> ElementType {
-        crate::Bson::element_type(self)
-    }
-}
-
-impl HasElementType for &str {
-    fn element_type(&self) -> ElementType {
-        ElementType::String
-    }
-}
-
-impl HasElementType for i32 {
-    fn element_type(&self) -> ElementType {
-        ElementType::Int32
-    }
-}
-
-impl HasElementType for &i32 {
-    fn element_type(&self) -> ElementType {
-        ElementType::Int32
-    }
-}
-
-impl HasElementType for bool {
-    fn element_type(&self) -> ElementType {
-        ElementType::Boolean
-    }
-}
-
-impl HasElementType for &bool {
-    fn element_type(&self) -> ElementType {
-        ElementType::Boolean
-    }
+has_element_type! {
+    crate::RawDocumentBuf { |_| ElementType::EmbeddedDocument },
+    &crate::RawDocumentBuf { |_| ElementType::EmbeddedDocument },
+    &crate::RawDocument { |_| ElementType::EmbeddedDocument },
+    crate::RawBsonRef<'_> { |v| v.element_type() },
+    crate::RawBson { |v| v.element_type() },
+    &crate::RawBson { |v| crate::RawBson::element_type(v) },
+    crate::Bson { |v| v.element_type() },
+    &crate::Bson { |v| crate::Bson::element_type(v) },
+    &str { |_| ElementType::String },
+    i32 { |_| ElementType::Int32 },
+    &i32 { |_| ElementType::Int32 },
+    bool { |_| ElementType::Boolean },
+    &bool { |_| ElementType::Boolean },
 }
