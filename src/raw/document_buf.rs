@@ -258,6 +258,7 @@ impl RawDocumentBuf {
     /// this document will be unchanged.
     /// ```
     /// # use bson::error::Error;
+    /// # #[cfg(all(feature = "unstable-convert-direct", not(any(feature = "unstable-convert-serde", feature = "unstable-convert-facet"))))] {
     /// use bson::{Document, doc, raw::{cstr, RawBsonRef, RawDocumentBuf}};
     ///
     /// let mut doc = RawDocumentBuf::new();
@@ -278,6 +279,7 @@ impl RawDocumentBuf {
     /// };
     ///
     /// assert_eq!(Document::try_from(doc)?, expected);
+    /// # }
     /// # Ok::<(), Error>(())
     /// ```
     #[cfg(feature = "unstable-convert")]
@@ -312,8 +314,8 @@ impl<'a> AppendGuard<'a> {
     ) -> Result<()> {
         let type_off = self.data.len();
         self.data.push(0); // placeholder element type
-        name.append_to(&mut self.data);
-        let t = value_fn(&mut self.data)?;
+        name.append_to(self.data);
+        let t = value_fn(self.data)?;
         self.data[type_off] = t as u8;
         Ok(())
     }
