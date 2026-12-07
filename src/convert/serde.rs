@@ -51,17 +51,17 @@ impl<T: serde::Serialize + ?Sized> IntoElementBytes<Serde> for &T {
             }
             #[cfg(not(feature = "serde_path_to_error"))]
             {
-                value.serialize(&mut serializer).map_err(Error::from)
-            }
-        };
-        match result {
-            Ok(()) => serializer
-                .value_type()
-                .ok_or_else(|| Error::serialization("no element type found in serialization")),
-            Err(e) => {
-                bytes.truncate(start);
-                Err(e)
+                self.serialize(&mut serializer).map_err(Error::from)
             }
         }
+        .and_then(|()| {
+            serializer
+                .value_type()
+                .ok_or_else(|| Error::serialization("no element type found in serialization"))
+        });
+        if result.is_err() {
+            bytes.truncate(start);
+        }
+        result
     }
 }
