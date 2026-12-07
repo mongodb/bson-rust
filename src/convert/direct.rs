@@ -303,7 +303,7 @@ impl IntoElementBytes<Direct> for &Bson {
 
 impl<'a> FromElementBytes<'a, Direct> for Bson {
     fn from_element_bytes(el_type: ElementType, bytes: &'a [u8]) -> Result<Self> {
-        RawBsonRef::from_element_bytes(el_type, bytes)?.try_into()
+        Direct::from_element_bytes::<RawBsonRef>(el_type, bytes)?.try_into()
     }
 }
 

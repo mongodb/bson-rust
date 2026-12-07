@@ -10,8 +10,8 @@ use super::{
     Format,
     FromBsonBytes,
     FromBsonBytesOwned,
-    //FromElementBytes,
-    //FromElementBytesOwned,
+    FromElementBytes,
+    FromElementBytesOwned,
     IntoBsonBytes,
     IntoElementBytes,
 };
@@ -65,3 +65,11 @@ impl<T: serde::Serialize + ?Sized> IntoElementBytes<Serde> for &T {
         result
     }
 }
+
+impl<'a, T: serde::Deserialize<'a>> FromElementBytes<'a, Serde> for T {
+    fn from_element_bytes(_el_type: ElementType, bytes: &'a [u8]) -> Result<Self> {
+        crate::deserialize_from_slice(bytes)
+    }
+}
+
+impl<T: serde::de::DeserializeOwned> FromElementBytesOwned<Serde> for T {}
