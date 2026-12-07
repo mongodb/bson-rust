@@ -15,7 +15,10 @@ use super::{
     IntoBsonBytes,
     IntoElementBytes,
 };
-use crate::{error::Result, spec::ElementType};
+use crate::{
+    error::{Error, Result},
+    spec::ElementType,
+};
 
 /// Conversion to BSON bytes via [`serde`].
 pub struct Serde;
@@ -38,7 +41,27 @@ impl<'a, T: serde::Deserialize<'a>> FromBsonBytes<'a, Serde> for T {
 impl<T: serde::de::DeserializeOwned> FromBsonBytesOwned<Serde> for T {}
 
 impl<T: serde::Serialize + ?Sized> IntoElementBytes<Serde> for &T {
-    fn append_element_bytes(self, _bytes: &mut Vec<u8>) -> Result<ElementType> {
-        todo!()
+    fn append_element_bytes(self, bytes: &mut Vec<u8>) -> Result<ElementType> {
+        let start = bytes.len();
+        let mut serializer = crate::ser::raw::RawSerializer::new_value(bytes);
+        let result = {
+            #[cfg(feature = "serde_path_to_error")]
+            {
+                serde_path_to_error::serialize(self, &mut serializer).map_err(Error::with_path)
+            }
+            #[cfg(not(feature = "serde_path_to_error"))]
+            {
+                value.serialize(&mut serializer).map_err(Error::from)
+            }
+        };
+        match result {
+            Ok(()) => serializer
+                .value_type()
+                .ok_or_else(|| Error::serialization("no element type found in serialization")),
+            Err(e) => {
+                bytes.truncate(start);
+                Err(e)
+            }
+        }
     }
 }
