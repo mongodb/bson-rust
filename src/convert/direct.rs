@@ -41,9 +41,9 @@ impl IntoBsonBytes<Direct> for &RawDocument {
 }
 
 impl IntoElementBytes<Direct> for &RawDocument {
-    fn append_element_bytes(self, bytes: &mut Vec<u8>) -> Result<()> {
+    fn append_element_bytes(self, bytes: &mut Vec<u8>) -> Result<ElementType> {
         bytes.extend(self.as_bytes());
-        Ok(())
+        Ok(ElementType::EmbeddedDocument)
     }
 }
 
@@ -76,13 +76,13 @@ impl IntoBsonBytes<Direct> for RawDocumentBuf {
 }
 
 impl IntoElementBytes<Direct> for RawDocumentBuf {
-    fn append_element_bytes(self, bytes: &mut Vec<u8>) -> Result<()> {
+    fn append_element_bytes(self, bytes: &mut Vec<u8>) -> Result<ElementType> {
         bytes.extend(self.as_bytes());
-        Ok(())
+        Ok(ElementType::EmbeddedDocument)
     }
 
-    fn into_element_bytes(self) -> Result<Vec<u8>> {
-        Ok(self.into_bytes())
+    fn into_element_bytes(self) -> Result<(Vec<u8>, ElementType)> {
+        Ok((self.into_bytes(), ElementType::EmbeddedDocument))
     }
 }
 
@@ -94,9 +94,9 @@ impl IntoBsonBytes<Direct> for &RawDocumentBuf {
 }
 
 impl IntoElementBytes<Direct> for &RawDocumentBuf {
-    fn append_element_bytes(self, bytes: &mut Vec<u8>) -> Result<()> {
+    fn append_element_bytes(self, bytes: &mut Vec<u8>) -> Result<ElementType> {
         bytes.extend(self.as_bytes());
-        Ok(())
+        Ok(ElementType::EmbeddedDocument)
     }
 }
 
@@ -223,9 +223,9 @@ impl FromBsonBytesOwned<Direct> for Array {}
 // RawBsonRef
 
 impl IntoElementBytes<Direct> for RawBsonRef<'_> {
-    fn append_element_bytes(self, bytes: &mut Vec<u8>) -> Result<()> {
+    fn append_element_bytes(self, bytes: &mut Vec<u8>) -> Result<ElementType> {
         self.append_to(bytes);
-        Ok(())
+        Ok(self.element_type())
     }
 }
 
@@ -238,25 +238,29 @@ impl<'a> FromElementBytes<'a, Direct> for RawBsonRef<'a> {
 // RawBson
 
 impl IntoElementBytes<Direct> for RawBson {
-    fn append_element_bytes(self, bytes: &mut Vec<u8>) -> Result<()> {
+    fn append_element_bytes(self, bytes: &mut Vec<u8>) -> Result<ElementType> {
         self.as_raw_bson_ref().append_element_bytes(bytes)
     }
 
-    fn into_element_bytes(self) -> Result<Vec<u8>> {
-        match self {
-            Self::Array(arr) => arr.into_bson_bytes(),
-            Self::Document(doc) => doc.into_bson_bytes(),
-            v => {
-                let mut out = vec![];
-                v.append_element_bytes(&mut out)?;
-                Ok(out)
-            }
-        }
+    fn into_element_bytes(self) -> Result<(Vec<u8>, ElementType)> {
+        let t = self.element_type();
+        Ok((
+            match self {
+                Self::Array(arr) => arr.into_bson_bytes()?,
+                Self::Document(doc) => doc.into_bson_bytes()?,
+                v => {
+                    let mut out = vec![];
+                    v.append_element_bytes(&mut out)?;
+                    out
+                }
+            },
+            t,
+        ))
     }
 }
 
 impl IntoElementBytes<Direct> for &RawBson {
-    fn append_element_bytes(self, bytes: &mut Vec<u8>) -> Result<()> {
+    fn append_element_bytes(self, bytes: &mut Vec<u8>) -> Result<ElementType> {
         self.as_raw_bson_ref().append_element_bytes(bytes)
     }
 }
@@ -284,14 +288,16 @@ impl FromElementBytesOwned<Direct> for RawBson {
 // Bson
 
 impl IntoElementBytes<Direct> for Bson {
-    fn append_element_bytes(self, bytes: &mut Vec<u8>) -> Result<()> {
-        self.append_to(bytes)
+    fn append_element_bytes(self, bytes: &mut Vec<u8>) -> Result<ElementType> {
+        self.append_to(bytes)?;
+        Ok(self.element_type())
     }
 }
 
 impl IntoElementBytes<Direct> for &Bson {
-    fn append_element_bytes(self, bytes: &mut Vec<u8>) -> Result<()> {
-        self.append_to(bytes)
+    fn append_element_bytes(self, bytes: &mut Vec<u8>) -> Result<ElementType> {
+        self.append_to(bytes)?;
+        Ok(self.element_type())
     }
 }
 
@@ -306,7 +312,7 @@ impl FromElementBytesOwned<Direct> for Bson {}
 // &str
 
 impl IntoElementBytes<Direct> for &str {
-    fn append_element_bytes(self, bytes: &mut Vec<u8>) -> Result<()> {
+    fn append_element_bytes(self, bytes: &mut Vec<u8>) -> Result<ElementType> {
         RawBsonRef::String(self).append_element_bytes(bytes)
     }
 }
@@ -326,13 +332,13 @@ impl<'a> FromElementBytes<'a, Direct> for &'a str {
 // i32
 
 impl IntoElementBytes<Direct> for i32 {
-    fn append_element_bytes(self, bytes: &mut Vec<u8>) -> Result<()> {
+    fn append_element_bytes(self, bytes: &mut Vec<u8>) -> Result<ElementType> {
         RawBsonRef::Int32(self).append_element_bytes(bytes)
     }
 }
 
 impl IntoElementBytes<Direct> for &i32 {
-    fn append_element_bytes(self, bytes: &mut Vec<u8>) -> Result<()> {
+    fn append_element_bytes(self, bytes: &mut Vec<u8>) -> Result<ElementType> {
         RawBsonRef::Int32(*self).append_element_bytes(bytes)
     }
 }
@@ -354,13 +360,13 @@ impl FromElementBytesOwned<Direct> for i32 {}
 // bool
 
 impl IntoElementBytes<Direct> for bool {
-    fn append_element_bytes(self, bytes: &mut Vec<u8>) -> Result<()> {
+    fn append_element_bytes(self, bytes: &mut Vec<u8>) -> Result<ElementType> {
         RawBsonRef::Boolean(self).append_element_bytes(bytes)
     }
 }
 
 impl IntoElementBytes<Direct> for &bool {
-    fn append_element_bytes(self, bytes: &mut Vec<u8>) -> Result<()> {
+    fn append_element_bytes(self, bytes: &mut Vec<u8>) -> Result<ElementType> {
         RawBsonRef::Boolean(*self).append_element_bytes(bytes)
     }
 }

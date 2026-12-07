@@ -2,23 +2,17 @@
 
 use crate::{error::Result, spec::ElementType};
 
-/// Values of this type have a corrsponding BSON element type.
-pub trait HasElementType {
-    /// The type of BSON element that corresponds to this value.
-    fn element_type(&self) -> ElementType;
-}
-
 /// This type can be converted into BSON bytes with a specific element type.
-pub trait IntoElementBytes<F: ElementFormat>: Sized + HasElementType {
+pub trait IntoElementBytes<F: ElementFormat>: Sized {
     /// Append the BSON element bytes representing this value to the end of a buffer.  The buffer
     /// will be unchanged on failure.
-    fn append_element_bytes(self, bytes: &mut Vec<u8>) -> Result<()>;
+    fn append_element_bytes(self, bytes: &mut Vec<u8>) -> Result<ElementType>;
 
     /// Return the BSON element bytes representing this value as an owned buffer.
-    fn into_element_bytes(self) -> Result<Vec<u8>> {
+    fn into_element_bytes(self) -> Result<(Vec<u8>, ElementType)> {
         let mut out = vec![];
-        self.append_element_bytes(&mut out)?;
-        Ok(out)
+        let t = self.append_element_bytes(&mut out)?;
+        Ok((out, t))
     }
 }
 
@@ -41,12 +35,15 @@ pub trait FromElementBytesOwned<F: ElementFormat>: for<'a> FromElementBytes<'a, 
 pub trait ElementFormat: Sized {
     /// Append the BSON element bytes representing this value to the end of a buffer.  The buffer
     /// will be unchanged on failure.
-    fn append_element_bytes<V: IntoElementBytes<Self>>(v: V, bytes: &mut Vec<u8>) -> Result<()> {
+    fn append_element_bytes<V: IntoElementBytes<Self>>(
+        v: V,
+        bytes: &mut Vec<u8>,
+    ) -> Result<ElementType> {
         v.append_element_bytes(bytes)
     }
 
     /// Return the BSON element bytes representing this value as an owned buffer.
-    fn into_element_bytes<V: IntoElementBytes<Self>>(v: V) -> Result<Vec<u8>> {
+    fn into_element_bytes<V: IntoElementBytes<Self>>(v: V) -> Result<(Vec<u8>, ElementType)> {
         v.into_element_bytes()
     }
 
@@ -65,33 +62,4 @@ pub trait ElementFormat: Sized {
     ) -> Result<V> {
         V::from_element_bytes_owned(el_type, bytes)
     }
-}
-
-macro_rules! has_element_type {
-    ($($t:ty { |$s:pat_param| $e:expr }),+ $(,)?) => {
-        $(
-            impl HasElementType for $t {
-                fn element_type(&self) -> ElementType {
-                    let $s = self;
-                    $e
-                }
-            }
-        )+
-    }
-}
-
-has_element_type! {
-    crate::RawDocumentBuf { |_| ElementType::EmbeddedDocument },
-    &crate::RawDocumentBuf { |_| ElementType::EmbeddedDocument },
-    &crate::RawDocument { |_| ElementType::EmbeddedDocument },
-    crate::RawBsonRef<'_> { |v| v.element_type() },
-    crate::RawBson { |v| v.element_type() },
-    &crate::RawBson { |v| crate::RawBson::element_type(v) },
-    crate::Bson { |v| v.element_type() },
-    &crate::Bson { |v| crate::Bson::element_type(v) },
-    &str { |_| ElementType::String },
-    i32 { |_| ElementType::Int32 },
-    &i32 { |_| ElementType::Int32 },
-    bool { |_| ElementType::Boolean },
-    &bool { |_| ElementType::Boolean },
 }

@@ -205,8 +205,12 @@ impl RawDocumentBuf {
         let mut guard = AppendGuard::new(&mut self.data);
         let key = key.as_ref();
         value.bind(|value_ref| {
-            guard.append_key(value_ref.element_type(), key);
-            value_ref.append_to(guard.data);
+            guard
+                .append(key, |data| {
+                    value_ref.append_to(data);
+                    Ok(value_ref.element_type())
+                })
+                .unwrap(); // unwrap safety: body is infallible
             guard.commit();
         });
     }
@@ -283,8 +287,7 @@ impl RawDocumentBuf {
         value: impl crate::convert::IntoElementBytes<F>,
     ) -> Result<()> {
         let mut guard = AppendGuard::new(&mut self.data);
-        guard.append_key(value.element_type(), key.as_ref());
-        value.append_element_bytes(guard.data)?;
+        guard.append(key.as_ref(), |data| value.append_element_bytes(data))?;
         guard.commit();
         Ok(())
     }
@@ -302,9 +305,17 @@ impl<'a> AppendGuard<'a> {
         Self { data, old_len }
     }
 
-    fn append_key(&mut self, el_type: ElementType, name: &CStr) {
-        self.data.push(el_type as u8);
-        name.append_to(self.data);
+    fn append(
+        &mut self,
+        name: &CStr,
+        value_fn: impl FnOnce(&mut Vec<u8>) -> Result<ElementType>,
+    ) -> Result<()> {
+        let type_off = self.data.len();
+        self.data.push(0); // placeholder element type
+        name.append_to(&mut self.data);
+        let t = value_fn(&mut self.data)?;
+        self.data[type_off] = t as u8;
+        Ok(())
     }
 
     fn commit(self) {

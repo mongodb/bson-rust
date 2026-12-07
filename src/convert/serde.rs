@@ -5,13 +5,23 @@
 //! * [`serde::Deserialize<'a>`] => [`FromBsonBytes<'a, Serde>`]
 //! * [`serde::de::DeserializeOwned`] => [`FromBsonBytesOwned<Serde>`]
 
-use super::{Format, FromBsonBytes, FromBsonBytesOwned, IntoBsonBytes};
-use crate::error::Result;
+use super::{
+    ElementFormat,
+    Format,
+    FromBsonBytes,
+    FromBsonBytesOwned,
+    //FromElementBytes,
+    //FromElementBytesOwned,
+    IntoBsonBytes,
+    IntoElementBytes,
+};
+use crate::{error::Result, spec::ElementType};
 
 /// Conversion to BSON bytes via [`serde`].
 pub struct Serde;
 
 impl Format for Serde {}
+impl ElementFormat for Serde {}
 
 impl<T: serde::Serialize + ?Sized> IntoBsonBytes<Serde> for &T {
     fn append_bson_bytes(self, bytes: &mut Vec<u8>) -> Result<()> {
@@ -26,3 +36,9 @@ impl<'a, T: serde::Deserialize<'a>> FromBsonBytes<'a, Serde> for T {
 }
 
 impl<T: serde::de::DeserializeOwned> FromBsonBytesOwned<Serde> for T {}
+
+impl<T: serde::Serialize + ?Sized> IntoElementBytes<Serde> for &T {
+    fn append_element_bytes(self, _bytes: &mut Vec<u8>) -> Result<ElementType> {
+        todo!()
+    }
+}
