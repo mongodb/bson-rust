@@ -2,7 +2,7 @@
 
 pub(crate) mod opaque;
 mod parse;
-mod ser;
+pub(crate) mod ser;
 
 use facet::Facet;
 

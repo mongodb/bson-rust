@@ -1,6 +1,14 @@
 use crate::{
     RawDocumentBuf,
-    convert::{Format, FromBsonBytesOwned, IntoBsonBytes},
+    convert::{
+        ElementFormat,
+        Format,
+        FromBsonBytesOwned,
+        FromElementBytesOwned,
+        IntoBsonBytes,
+        IntoElementBytes,
+    },
+    spec::ElementType,
 };
 
 fn doc() -> RawDocumentBuf {
@@ -39,6 +47,50 @@ where
     assert!(F::from_bson_bytes_owned::<RawDocumentBuf>(vec![1, 2, 3]).is_err());
 }
 
+fn check_owned_element<F: ElementFormat>()
+where
+    for<'a> &'a RawDocumentBuf: IntoElementBytes<F>,
+    RawDocumentBuf: FromElementBytesOwned<F>,
+{
+    let doc = doc();
+    let expected = doc.as_bytes();
+
+    assert_eq!(
+        F::into_element_bytes(&doc).unwrap(),
+        (expected.to_owned(), ElementType::EmbeddedDocument)
+    );
+
+    // Append preserves existing buffer contents.
+    let mut buf = vec![0xAA, 0xBB];
+    F::append_element_bytes(&doc, &mut buf).unwrap();
+    F::append_element_bytes(&doc, &mut buf).unwrap();
+    let mut want = vec![0xAA, 0xBB];
+    want.extend(expected);
+    want.extend(expected);
+    assert_eq!(buf, want);
+
+    // Owned result from a borrowed slice and from an owned buffer.
+    let from_slice: RawDocumentBuf =
+        F::from_element_bytes(ElementType::EmbeddedDocument, expected).unwrap();
+    assert_eq!(from_slice, doc);
+    let from_vec: RawDocumentBuf =
+        F::from_element_bytes_owned(ElementType::EmbeddedDocument, expected.to_vec()).unwrap();
+    assert_eq!(from_vec, doc);
+
+    // Invalid input is rejected.
+    assert!(
+        F::from_element_bytes::<RawDocumentBuf>(
+            ElementType::EmbeddedDocument,
+            &expected[..expected.len() - 1]
+        )
+        .is_err()
+    );
+    assert!(
+        F::from_element_bytes_owned::<RawDocumentBuf>(ElementType::EmbeddedDocument, vec![1, 2, 3])
+            .is_err()
+    );
+}
+
 #[cfg(feature = "unstable-convert-direct")]
 mod direct {
     use super::*;
@@ -47,6 +99,7 @@ mod direct {
     #[test]
     fn round_trip() {
         check_owned::<Direct>();
+        check_owned_element::<Direct>();
 
         let doc = doc();
         let bytes = doc.as_bytes();
@@ -75,6 +128,7 @@ mod serde {
     #[test]
     fn round_trip() {
         check_owned::<Serde>();
+        check_owned_element::<Serde>();
 
         let doc = doc();
         let bytes = doc.as_bytes();
@@ -93,6 +147,7 @@ mod facet {
     #[test]
     fn round_trip() {
         check_owned::<FacetFormat>();
+        check_owned_element::<FacetFormat>();
     }
 
     #[derive(Debug, PartialEq, Facet)]

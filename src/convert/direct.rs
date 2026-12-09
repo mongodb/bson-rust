@@ -53,11 +53,16 @@ impl<'a> FromBsonBytes<'a, Direct> for &'a RawDocument {
     }
 }
 
+fn require_type(expected: ElementType, actual: ElementType) -> Result<()> {
+    if expected != actual {
+        return Err(Error::unexpected_element_type(actual));
+    }
+    Ok(())
+}
+
 impl<'a> FromElementBytes<'a, Direct> for &'a RawDocument {
     fn from_element_bytes(el_type: ElementType, bytes: &'a [u8]) -> Result<Self> {
-        if el_type != ElementType::EmbeddedDocument {
-            return Err(Error::unexpected_element_type(el_type));
-        }
+        require_type(ElementType::EmbeddedDocument, el_type)?;
         RawDocument::from_bytes(bytes)
     }
 }
@@ -108,6 +113,20 @@ impl<'a> FromBsonBytes<'a, Direct> for RawDocumentBuf {
 
 impl FromBsonBytesOwned<Direct> for RawDocumentBuf {
     fn from_bson_bytes_owned(bytes: Vec<u8>) -> Result<Self> {
+        Self::from_bytes(bytes)
+    }
+}
+
+impl<'a> FromElementBytes<'a, Direct> for RawDocumentBuf {
+    fn from_element_bytes(el_type: ElementType, bytes: &'a [u8]) -> Result<Self> {
+        require_type(ElementType::EmbeddedDocument, el_type)?;
+        Self::from_bytes(bytes.to_owned())
+    }
+}
+
+impl FromElementBytesOwned<Direct> for RawDocumentBuf {
+    fn from_element_bytes_owned(el_type: ElementType, bytes: Vec<u8>) -> Result<Self> {
+        require_type(ElementType::EmbeddedDocument, el_type)?;
         Self::from_bytes(bytes)
     }
 }
@@ -317,15 +336,19 @@ impl IntoElementBytes<Direct> for &str {
     }
 }
 
-impl<'a> FromElementBytes<'a, Direct> for &'a str {
-    fn from_element_bytes(el_type: ElementType, bytes: &'a [u8]) -> Result<Self> {
-        if el_type != ElementType::String {
-            return Err(Error::unexpected_element_type(el_type));
-        }
-        match RawValue::new(el_type, bytes).parse()? {
-            RawBsonRef::String(s) => Ok(s),
+macro_rules! parse_raw_value {
+    ($actual_type:expr, $bytes:expr, $exp_type:expr, $val_pat:pat => $val:expr) => {{
+        require_type($exp_type, $actual_type)?;
+        match RawValue::new($exp_type, $bytes).parse()? {
+            $val_pat => Ok($val),
             other => Err(Error::unexpected_element_type(other.element_type())),
         }
+    }};
+}
+
+impl<'a> FromElementBytes<'a, Direct> for &'a str {
+    fn from_element_bytes(el_type: ElementType, bytes: &'a [u8]) -> Result<Self> {
+        parse_raw_value!(el_type, bytes, ElementType::String, RawBsonRef::String(s) => s)
     }
 }
 
@@ -345,13 +368,7 @@ impl IntoElementBytes<Direct> for &i32 {
 
 impl<'a> FromElementBytes<'a, Direct> for i32 {
     fn from_element_bytes(el_type: ElementType, bytes: &'a [u8]) -> Result<Self> {
-        if el_type != ElementType::Int32 {
-            return Err(Error::unexpected_element_type(el_type));
-        }
-        match RawValue::new(el_type, bytes).parse()? {
-            RawBsonRef::Int32(i) => Ok(i),
-            other => Err(Error::unexpected_element_type(other.element_type())),
-        }
+        parse_raw_value!(el_type, bytes, ElementType::Int32, RawBsonRef::Int32(i) => i)
     }
 }
 
@@ -373,13 +390,7 @@ impl IntoElementBytes<Direct> for &bool {
 
 impl<'a> FromElementBytes<'a, Direct> for bool {
     fn from_element_bytes(el_type: ElementType, bytes: &'a [u8]) -> Result<Self> {
-        if el_type != ElementType::Boolean {
-            return Err(Error::unexpected_element_type(el_type));
-        }
-        match RawValue::new(el_type, bytes).parse()? {
-            RawBsonRef::Boolean(i) => Ok(i),
-            other => Err(Error::unexpected_element_type(other.element_type())),
-        }
+        parse_raw_value!(el_type, bytes, ElementType::Boolean, RawBsonRef::Boolean(i) => i)
     }
 }
 
