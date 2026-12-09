@@ -51,7 +51,7 @@
 //!
 //! ```toml
 //! [dependencies]
-//! bson = "3.0.0"
+//! bson = "3.1.0"
 //! ```
 //!
 //! Note that if you are using `bson` through the `mongodb` crate, you do not need to specify it in
@@ -62,24 +62,28 @@
 //! | Feature      | Description                                                                                          | Default |
 //! |:-------------|:-----------------------------------------------------------------------------------------------------|:--------|
 //! | `chrono-0_4` | Enable support for v0.4 of the [`chrono`](https://docs.rs/chrono/0.4) crate in the public API.       | no      |
+//! | `jiff-0_2` | Enable support for v0.2 of the [`jiff`](https://docs.rs/jiff/0.2) crate in the public API.             | no      |
+//! | `jiff-1`   | Enable support for v1.x of the [`jiff`](https://docs.rs/jiff/1.x) crate in the public API.             | no      |
 //! | `uuid-1`     | Enable support for v1.x of the [`uuid`](https://docs.rs/uuid/1.x) crate in the public API.           | no      |
 //! | `time-0_3`   | Enable support for v0.3 of the [`time`](https://docs.rs/time/0.3) crate in the public API.           | no      |
-//! | `serde_with-3` | Enable [`serde_with`](https://docs.rs/serde_with/3.x) 3.x integrations for [`DateTime`] and [`Uuid`]. | no      |
-//! | `serde_path_to_error` | Enable support for error paths via integration with [`serde_path_to_error`](https://docs.rs/serde_path_to_err/latest).  This is an unstable feature and any breaking changes to `serde_path_to_error` may affect usage of it via this feature. | no |
-//! | `compat-3-0-0` | Required for future compatibility if default features are disabled. | no |
+//! | `serde`      | Enable integration with the [`serde`](https://docs.rs/serde/) serialization/deserialization framework.  | no      |
+//! | `serde_with-3` | Enable [`serde_with`](https://docs.rs/serde_with/3.x) type conversion utilities in the public API. | no      |
+//! | `serde_path_to_error` | Enable support for error paths via integration with [`serde_path_to_error`](https://docs.rs/serde_path_to_error/latest).  This is an unstable feature and any breaking changes to `serde_path_to_error` may affect usage of it via this feature. | no |
+//! | `compat-3-0-0` | Required for future compatibility if default features are disabled. | yes |
 //! | `large_dates` | Increase the supported year range for some `bson::DateTime` utilities from +/-9,999 (inclusive) to +/-999,999 (inclusive). Note that enabling this feature can impact performance and introduce parsing ambiguities. | no |
 //! | `serde_json-1` | Enable support for v1.x of the [`serde_json`](https://docs.rs/serde_json/1.x) crate in the public API. | no |
+//! | `facet-unstable` | Enable support for [`facet`](https://docs.rs/facet/latest/facet/).  This is an unstable feture; as facet is currently pre-1.0, the version supported by the `bson` crate may change in a minor version update. | no |
 //!
 //! ## BSON values
 //!
 //! Many different types can be represented as a BSON value, including 32-bit and 64-bit signed
 //! integers, 64 bit floating point numbers, strings, datetimes, embedded documents, and more. To
 //! see a full list of possible BSON values, see the [BSON specification](http://bsonspec.org/spec.html). The various
-//! possible BSON values are modeled in this crate by the [`Bson`](enum.Bson.html) enum.
+//! possible BSON values are modeled in this crate by the [`Bson`] enum.
 //!
-//! ### Creating [`Bson`](enum.Bson.html) instances
+//! ### Creating [`Bson`] instances
 //!
-//! [`Bson`](enum.Bson.html) values can be instantiated directly or via the
+//! [`Bson`] values can be instantiated directly or via the
 //! [`bson!`](macro.bson.html) macro:
 //!
 //! ```rust
@@ -97,13 +101,13 @@
 //! let array = bson!([5, false]);
 //! ```
 //! [`bson!`](macro.bson.html) has supports both array and object literals, and it automatically
-//! converts any values specified to [`Bson`](enum.Bson.html), provided they are `Into<Bson>`.
+//! converts any values specified to [`Bson`], provided they are `Into<Bson>`.
 //!
-//! ### [`Bson`](enum.Bson.html) value unwrapping
+//! ### [`Bson`] value unwrapping
 //!
-//! [`Bson`](enum.Bson.html) has a number of helper methods for accessing the underlying native Rust
-//! types. These helpers can be useful in circumstances in which the specific type of a BSON value
-//! is known ahead of time.
+//! [`Bson`] has a number of helper methods for accessing the underlying native Rust types. These
+//! helpers can be useful in circumstances in which the specific type of a BSON value is known ahead
+//! of time.
 //!
 //! e.g.:
 //! ```rust
@@ -121,19 +125,18 @@
 //!
 //! BSON documents are ordered maps of UTF-8 encoded strings to BSON values. They are logically
 //! similar to JSON objects in that they can contain subdocuments, arrays, and values of several
-//! different types. This crate models BSON documents via the
-//! [`Document`](document/struct.Document.html) struct.
+//! different types. This crate models BSON documents via the [`Document`] struct.
 //!
-//! ### Creating [`Document`](document/struct.Document.html)s
+//! ### Creating [`Document`]s
 //!
-//! [`Document`](document/struct.Document.html)s can be created directly either from a byte
-//! reader containing BSON data or via the `doc!` macro:
+//! [`Document`]s can be created directly either from a byte reader containing BSON data or via the
+//! `doc!` macro:
 //! ```rust
 //! use bson::{doc, Document};
 //! use std::io::Read;
 //!
 //! let mut bytes = hex::decode("0C0000001069000100000000").unwrap();
-//! let doc = Document::decode_from_reader(&mut bytes.as_slice()).unwrap(); // { "i": 1 }
+//! let doc = Document::from_reader(&mut bytes.as_slice()).unwrap(); // { "i": 1 }
 //!
 //! let doc = doc! {
 //!    "hello": "world",
@@ -142,12 +145,11 @@
 //! };
 //! ```
 //! [`doc!`](macro.doc.html) works similarly to [`bson!`](macro.bson.html), except that it always
-//! returns a [`Document`](document/struct.Document.html) rather than a [`Bson`](enum.Bson.html).
+//! returns a [`Document`] rather than a [`Bson`].
 //!
-//! ### [`Document`](document/struct.Document.html) member access
+//! ### [`Document`] member access
 //!
-//! [`Document`](document/struct.Document.html) has a number of methods on it to facilitate member
-//! access:
+//! [`Document`] has a number of methods on it to facilitate member access:
 //!
 //! ```rust
 //! use bson::doc;
@@ -169,15 +171,18 @@
 //! let error = doc.get_i64("i32"); // Err(...)
 //! ```
 //!
-//! ## Modeling BSON with strongly typed data structures
+//! ## Integration with `serde`
 //!
 //! While it is possible to work with documents and BSON values directly, it will often introduce a
 //! lot of boilerplate for verifying the necessary keys are present and their values are the correct
-//! types. [`serde`](https://serde.rs/) provides a powerful way of mapping BSON data into Rust data structures largely
-//! automatically, removing the need for all that boilerplate.
+//! types. Enabling the `serde` feature provides integration with the [`serde`](https://serde.rs/)
+//! crate that maps BSON data into Rust data structs largely automatically, removing the need for
+//! all that boilerplate.
 //!
 //! e.g.:
 //! ```rust
+//! # #[cfg(feature = "serde")]
+//! # {
 //! use serde::{Deserialize, Serialize};
 //! use bson::{bson, Bson};
 //!
@@ -209,6 +214,7 @@
 //!
 //! // Get a serialized version of the input data as a [`Bson`].
 //! let redacted_bson = bson::serialize_to_bson(&person).unwrap();
+//! # }
 //! ```
 //!
 //! Any types that implement [`Serialize`](serde::Serialize) and [`Deserialize`](serde::Deserialize)
@@ -222,6 +228,70 @@
 //! [augment errors](crate::error::Error::path) with the full field path from root object to
 //! failing field.  This feature does incur a small CPU and memory overhead during (de)serialization
 //! and should be enabled with care in performance-sensitive environments.
+//!
+//! ### Embedding BSON Value Types
+//!
+//! The `serde` feature also enables implementations of [`Serialize`](serde::Serialize) and
+//! [`Deserialize`](serde::Deserialize) for the Rust types provided by this crate that represent
+//! BSON values, allowing them to be embedded in domain-specific structs as appropriate:
+//! ```rust
+//! # #[cfg(feature = "serde")]
+//! # {
+//! use serde::{Deserialize, Serialize};
+//! use bson::{bson, Bson, oid::ObjectId};
+//!
+//! #[derive(Serialize, Deserialize)]
+//! struct Person {
+//!     id: ObjectId,
+//!     name: String,
+//!     age: i32,
+//!     phones: Vec<String>,
+//! }
+//!
+//! let bson_data: Bson = bson!({
+//!     "id": ObjectId::new(),
+//!     "name": "John Doe",
+//!     "age": 43,
+//!     "phones": [
+//!         "+44 1234567",
+//!         "+44 2345678"
+//!     ]
+//! });
+//!
+//! let person: Person = bson::deserialize_from_bson(bson_data).unwrap();
+//! # }
+//! ```
+//!
+//! ### Encoding vs. Serialization
+//!
+//! With the `serde` feature enabled, a BSON document can be converted to its wire-format byte
+//! representation in multiple ways:
+//! ```rust
+//! # #[cfg(feature = "serde")]
+//! # {
+//! # fn wrapper() -> bson::error::Result<()> {
+//! use bson::{doc, serialize_to_vec};
+//! let my_document = doc! { "hello": "bson" };
+//! let encoded = my_document.to_vec()?;
+//! let serialized = serialize_to_vec(&my_document)?;
+//! # Ok(())
+//! # }
+//! # wrapper().unwrap();
+//! # }
+//! ```
+//!
+//! We recommend that, where possible, documents be converted to byte form using the encoding
+//! methods ([`Document::to_vec`]/[`Document::to_writer`]); this is more efficient as it avoids
+//! the intermediate `serde` data model representation.  This also applies to decoding; prefer
+//! [`Document::from_reader`] over [`deserialize_from_reader`] / [`deserialize_from_slice`].
+//!
+//! ### Serializer Compatibility
+//!
+//! The implementations of [`Serialize`](serde::Serialize) and [`Deserialize`](serde::Deserialize)
+//! for BSON value types are tested with the `serde` \[de\]serializers provided by this crate and by
+//! the `serde_json` crate.  Compatibility with formats provided by other crates is not guaranteed
+//! and the data produced by serializing BSON values to other formats may change when this crate is
+//! updated.
 //!
 //! ## Working with Extended JSON
 //!
@@ -255,6 +325,8 @@
 //!
 //! e.g.
 //! ```rust
+//! # #[cfg(all(feature = "serde", feature = "serde_json-1"))]
+//! # {
 //! # use bson::bson;
 //! let doc = bson!({ "x": 5, "d": bson::DateTime::now() });
 //!
@@ -263,6 +335,7 @@
 //!
 //! println!("canonical: {}", doc.into_canonical_extjson());
 //! // canonical: {"x":{"$numberInt":"5"},"d":{"$date":{"$numberLong":"1591050020711"}}}
+//! # }
 //! ```
 //!
 //! Canonical mode is useful when BSON values need to be round tripped without losing any type
@@ -277,6 +350,8 @@
 //!
 //! e.g.
 //! ```rust
+//! # #[cfg(all(feature = "serde", feature = "serde_json-1"))]
+//! # {
 //! # use bson::Bson;
 //! # use serde_json::json;
 //! # use std::convert::{TryFrom, TryInto};
@@ -288,6 +363,7 @@
 //!
 //! let invalid_ext_json = json!({ "$numberLong": 5 });
 //! Bson::try_from(invalid_ext_json).expect_err("5 should be a string");
+//! # }
 //! ```
 //!
 //! ### Serializing to Extended JSON
@@ -298,6 +374,8 @@
 //!
 //! e.g.
 //! ```rust
+//! # #[cfg(all(feature = "serde", feature = "serde_json-1"))]
+//! # {
 //! # use bson::{bson, oid};
 //! let doc = bson!({ "x": 5i32, "_id": oid::ObjectId::new() });
 //!
@@ -309,6 +387,7 @@
 //!
 //! let canonical_extjson = doc.into_canonical_extjson();
 //! println!("{}", canonical_extjson); // { "x": { "$numberInt": "5" }, "_id": { "$oid": <hexstring> } }
+//! # }
 //! ```
 //!
 //! ## Working with datetimes
@@ -373,8 +452,10 @@
 //! is, it will only happen in a minor or major version release.
 
 #![allow(clippy::cognitive_complexity, clippy::derive_partial_eq_without_eq)]
-#![doc(html_root_url = "https://docs.rs/bson/2.6.0")]
+#![doc(html_root_url = "https://docs.rs/bson/3.1.0")]
 #![cfg_attr(docsrs, feature(doc_cfg))]
+#![cfg_attr(mongodb_internal_bench, feature(test))]
+#![warn(missing_docs)]
 
 #[doc(inline)]
 pub use self::{
@@ -395,6 +476,7 @@ pub use self::{
         RawJavaScriptCodeWithScopeRef,
         RawRegexRef,
     },
+    utf8_lossy::Utf8Lossy,
     uuid::{Uuid, UuidRepresentation},
 };
 
@@ -402,18 +484,21 @@ pub use self::{
 #[doc(inline)]
 pub use self::{
     de::{
+        Deserializer,
         deserialize_from_bson,
         deserialize_from_document,
         deserialize_from_reader,
         deserialize_from_slice,
-        Deserializer,
+        raw::RawDeserializer,
     },
     ser::{
+        Serializer,
+        raw::RawSerializer,
         serialize_to_bson,
+        serialize_to_buffer,
         serialize_to_document,
         serialize_to_raw_document_buf,
         serialize_to_vec,
-        Serializer,
     },
 };
 
@@ -422,14 +507,18 @@ mod macros;
 mod base64;
 pub mod binary;
 mod bson;
+#[cfg(feature = "unstable-convert")]
+pub mod convert;
 pub mod datetime;
 #[cfg(feature = "serde")]
 pub mod de;
 pub mod decimal128;
 pub mod document;
 pub mod error;
-#[cfg(feature = "serde")]
+#[cfg(any(feature = "serde", feature = "facet-unstable"))]
 mod extjson;
+#[cfg(feature = "facet-unstable")]
+pub mod facet;
 pub mod oid;
 pub mod raw;
 #[cfg(feature = "serde")]
@@ -437,6 +526,7 @@ pub mod ser;
 #[cfg(feature = "serde")]
 pub mod serde_helpers;
 pub mod spec;
+mod utf8_lossy;
 pub mod uuid;
 
 #[cfg(test)]

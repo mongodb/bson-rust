@@ -1,8 +1,8 @@
 use std::convert::{TryFrom, TryInto};
 
+#[cfg(feature = "facet-unstable")]
+use crate::facet::opaque;
 use crate::{
-    oid::{self, ObjectId},
-    spec::ElementType,
     Binary,
     Bson,
     DbPointer,
@@ -18,12 +18,24 @@ use crate::{
     RawRegexRef,
     Regex,
     Timestamp,
+    oid::{self, ObjectId},
+    raw::check_recursion_limit,
+    spec::ElementType,
 };
 
 use super::{Error, Result};
 
 /// A BSON value backed by owned raw BSON bytes.
-#[derive(Debug, Clone, PartialEq)]
+///
+/// Note that `RawBson`'s [`PartialEq`] implementation is byte value equality, so
+/// `RawBson::Double(v)` and `v` may compare differently.
+#[derive(Debug, Clone)]
+#[cfg_attr(
+    feature = "facet-unstable",
+    repr(C),
+    derive(facet::Facet),
+    facet(opaque = crate::facet::opaque::RawBsonAdapter)
+)]
 pub enum RawBson {
     /// 64-bit binary floating point
     Double(f64),
@@ -128,7 +140,7 @@ impl RawBson {
     /// wrapped value isn't a BSON array.
     pub fn as_array_mut(&mut self) -> Option<&mut RawArrayBuf> {
         match self {
-            RawBson::Array(ref mut v) => Some(v),
+            RawBson::Array(v) => Some(v),
             _ => None,
         }
     }
@@ -146,7 +158,7 @@ impl RawBson {
     /// wrapped value isn't a BSON document.
     pub fn as_document_mut(&mut self) -> Option<&mut RawDocumentBuf> {
         match self {
-            RawBson::Document(ref mut v) => Some(v),
+            RawBson::Document(v) => Some(v),
             _ => None,
         }
     }
@@ -319,6 +331,98 @@ impl RawBson {
             }),
         }
     }
+
+    pub(crate) fn try_into_parsed(self, depth: u32) -> Result<Bson> {
+        check_recursion_limit(depth)?;
+        Ok(match self {
+            Self::Double(d) => Bson::Double(d),
+            Self::String(s) => Bson::String(s),
+            Self::Document(rawdoc) => Bson::Document(rawdoc.try_into_parsed(depth)?),
+            Self::Array(rawarray) => Bson::Array(rawarray.try_into_parsed(depth)?),
+            Self::Binary(rawbson) => Bson::Binary(rawbson),
+            Self::ObjectId(rawbson) => Bson::ObjectId(rawbson),
+            Self::Boolean(rawbson) => Bson::Boolean(rawbson),
+            Self::DateTime(rawbson) => Bson::DateTime(rawbson),
+            Self::Null => Bson::Null,
+            Self::RegularExpression(rawregex) => Bson::RegularExpression(rawregex),
+            Self::JavaScriptCode(rawbson) => Bson::JavaScriptCode(rawbson),
+            Self::Int32(rawbson) => Bson::Int32(rawbson),
+            Self::Timestamp(rawbson) => Bson::Timestamp(rawbson),
+            Self::Int64(rawbson) => Bson::Int64(rawbson),
+            Self::Undefined => Bson::Undefined,
+            Self::DbPointer(rawbson) => Bson::DbPointer(rawbson),
+            Self::Symbol(rawbson) => Bson::Symbol(rawbson),
+            Self::JavaScriptCodeWithScope(rawbson) => {
+                Bson::JavaScriptCodeWithScope(crate::JavaScriptCodeWithScope {
+                    code: rawbson.code,
+                    scope: rawbson.scope.try_into_parsed(depth.saturating_add(1))?,
+                })
+            }
+            Self::Decimal128(rawbson) => Bson::Decimal128(rawbson),
+            Self::MaxKey => Bson::MaxKey,
+            Self::MinKey => Bson::MinKey,
+        })
+    }
+}
+
+impl PartialEq for RawBson {
+    fn eq(&self, other: &Self) -> bool {
+        match self {
+            Self::Double(s) => matches!(other, Self::Double(o) if s.to_bits() == o.to_bits()),
+            Self::String(s) => matches!(other, Self::String(o) if s == o),
+            Self::Array(s) => matches!(other, Self::Array(o) if s == o),
+            Self::Document(s) => matches!(other, Self::Document(o) if s == o),
+            Self::Boolean(s) => matches!(other, Self::Boolean(o) if s == o),
+            Self::RegularExpression(s) => {
+                matches!(other, Self::RegularExpression(o) if s == o)
+            }
+            Self::JavaScriptCode(s) => matches!(other, Self::JavaScriptCode(o) if s == o),
+            Self::JavaScriptCodeWithScope(s) => {
+                matches!(other, Self::JavaScriptCodeWithScope(o) if s == o)
+            }
+            Self::Int32(s) => matches!(other, Self::Int32(o) if s == o),
+            Self::Int64(s) => matches!(other, Self::Int64(o) if s == o),
+            Self::Timestamp(s) => matches!(other, Self::Timestamp(o) if s == o),
+            Self::Binary(s) => matches!(other, Self::Binary(o) if s == o),
+            Self::ObjectId(s) => matches!(other, Self::ObjectId(o) if s == o),
+            Self::DateTime(s) => matches!(other, Self::DateTime(o) if s == o),
+            Self::Symbol(s) => matches!(other, Self::Symbol(o) if s == o),
+            Self::Decimal128(s) => matches!(other, Self::Decimal128(o) if s == o),
+            Self::DbPointer(s) => matches!(other, Self::DbPointer(o) if s == o),
+            Self::Null => matches!(other, Self::Null),
+            Self::Undefined => matches!(other, Self::Undefined),
+            Self::MaxKey => matches!(other, Self::MaxKey),
+            Self::MinKey => matches!(other, Self::MinKey),
+        }
+    }
+}
+
+impl Eq for RawBson {}
+
+impl std::hash::Hash for RawBson {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        std::mem::discriminant(self).hash(state);
+        match self {
+            Self::Double(double) => double.to_bits().hash(state),
+            Self::String(x) => x.hash(state),
+            Self::Array(x) => x.hash(state),
+            Self::Document(x) => x.hash(state),
+            Self::Boolean(x) => x.hash(state),
+            Self::RegularExpression(x) => x.hash(state),
+            Self::JavaScriptCode(x) => x.hash(state),
+            Self::JavaScriptCodeWithScope(x) => x.hash(state),
+            Self::Int32(x) => x.hash(state),
+            Self::Int64(x) => x.hash(state),
+            Self::Timestamp(x) => x.hash(state),
+            Self::Binary(x) => x.hash(state),
+            Self::ObjectId(x) => x.hash(state),
+            Self::DateTime(x) => x.hash(state),
+            Self::Symbol(x) => x.hash(state),
+            Self::Decimal128(x) => x.hash(state),
+            Self::DbPointer(x) => x.hash(state),
+            Self::Null | Self::Undefined | Self::MaxKey | Self::MinKey => (),
+        }
+    }
 }
 
 impl From<i32> for RawBson {
@@ -330,6 +434,16 @@ impl From<i32> for RawBson {
 impl From<i64> for RawBson {
     fn from(i: i64) -> Self {
         RawBson::Int64(i)
+    }
+}
+
+impl From<u32> for RawBson {
+    fn from(n: u32) -> Self {
+        if let Ok(n) = i32::try_from(n) {
+            RawBson::Int32(n)
+        } else {
+            RawBson::Int64(n.into())
+        }
     }
 }
 
@@ -423,13 +537,13 @@ impl<'de> serde::Deserialize<'de> for RawBson {
     where
         D: serde::Deserializer<'de>,
     {
-        use super::serde::{bson_visitor::OwnedOrBorrowedRawBsonVisitor, OwnedOrBorrowedRawBson};
+        use super::serde::{OwnedOrBorrowedRawBson, bson_visitor::OwnedOrBorrowedRawBsonVisitor};
         match deserializer.deserialize_newtype_struct(
             crate::raw::RAW_BSON_NEWTYPE,
             OwnedOrBorrowedRawBsonVisitor,
         )? {
             OwnedOrBorrowedRawBson::Owned(o) => Ok(o),
-            OwnedOrBorrowedRawBson::Borrowed(b) => Ok(b.to_raw_bson()),
+            OwnedOrBorrowedRawBson::Borrowed(b) => Ok(b.into()),
         }
     }
 }
@@ -448,34 +562,7 @@ impl TryFrom<RawBson> for Bson {
     type Error = Error;
 
     fn try_from(rawbson: RawBson) -> Result<Bson> {
-        Ok(match rawbson {
-            RawBson::Double(d) => Bson::Double(d),
-            RawBson::String(s) => Bson::String(s),
-            RawBson::Document(rawdoc) => Bson::Document(rawdoc.as_ref().try_into()?),
-            RawBson::Array(rawarray) => Bson::Array(rawarray.as_ref().try_into()?),
-            RawBson::Binary(rawbson) => Bson::Binary(rawbson),
-            RawBson::ObjectId(rawbson) => Bson::ObjectId(rawbson),
-            RawBson::Boolean(rawbson) => Bson::Boolean(rawbson),
-            RawBson::DateTime(rawbson) => Bson::DateTime(rawbson),
-            RawBson::Null => Bson::Null,
-            RawBson::RegularExpression(rawregex) => Bson::RegularExpression(rawregex),
-            RawBson::JavaScriptCode(rawbson) => Bson::JavaScriptCode(rawbson),
-            RawBson::Int32(rawbson) => Bson::Int32(rawbson),
-            RawBson::Timestamp(rawbson) => Bson::Timestamp(rawbson),
-            RawBson::Int64(rawbson) => Bson::Int64(rawbson),
-            RawBson::Undefined => Bson::Undefined,
-            RawBson::DbPointer(rawbson) => Bson::DbPointer(rawbson),
-            RawBson::Symbol(rawbson) => Bson::Symbol(rawbson),
-            RawBson::JavaScriptCodeWithScope(rawbson) => {
-                Bson::JavaScriptCodeWithScope(crate::JavaScriptCodeWithScope {
-                    code: rawbson.code,
-                    scope: rawbson.scope.try_into()?,
-                })
-            }
-            RawBson::Decimal128(rawbson) => Bson::Decimal128(rawbson),
-            RawBson::MaxKey => Bson::MaxKey,
-            RawBson::MinKey => Bson::MinKey,
-        })
+        rawbson.try_into_parsed(0)
     }
 }
 
@@ -515,13 +602,44 @@ impl TryFrom<Bson> for RawBson {
 }
 
 /// A BSON "code with scope" value backed by owned raw BSON.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "facet-unstable", derive(facet::Facet), facet(opaque = opaque::RawJavaScriptCodeWithScopeAdapter))]
 pub struct RawJavaScriptCodeWithScope {
     /// The code value.
     pub code: String,
 
     /// The scope document.
     pub scope: RawDocumentBuf,
+}
+
+impl TryFrom<RawJavaScriptCodeWithScope> for crate::JavaScriptCodeWithScope {
+    type Error = crate::raw::Error;
+
+    fn try_from(value: RawJavaScriptCodeWithScope) -> crate::raw::Result<Self> {
+        Ok(Self {
+            code: value.code,
+            scope: value.scope.try_into()?,
+        })
+    }
+}
+
+impl TryFrom<crate::JavaScriptCodeWithScope> for RawJavaScriptCodeWithScope {
+    type Error = crate::raw::Error;
+
+    fn try_from(value: crate::JavaScriptCodeWithScope) -> std::result::Result<Self, Self::Error> {
+        Ok(Self {
+            code: value.code,
+            scope: value.scope.try_into()?,
+        })
+    }
+}
+
+impl TryFrom<RawJavaScriptCodeWithScope> for Bson {
+    type Error = crate::raw::Error;
+
+    fn try_from(value: RawJavaScriptCodeWithScope) -> crate::raw::Result<Self> {
+        value.try_into().map(Bson::JavaScriptCodeWithScope)
+    }
 }
 
 #[cfg(feature = "serde")]
@@ -552,5 +670,14 @@ impl serde::Serialize for RawJavaScriptCodeWithScope {
         };
 
         raw.serialize(serializer)
+    }
+}
+
+impl<'a> From<&'a RawJavaScriptCodeWithScope> for RawJavaScriptCodeWithScopeRef<'a> {
+    fn from(value: &'a RawJavaScriptCodeWithScope) -> Self {
+        RawJavaScriptCodeWithScopeRef {
+            code: &value.code,
+            scope: &value.scope,
+        }
     }
 }

@@ -1,8 +1,8 @@
 use crate::{
-    spec::BinarySubtype,
-    uuid::{Uuid, UuidRepresentation},
     Binary,
     Bson,
+    spec::BinarySubtype,
+    uuid::{Uuid, UuidRepresentation},
 };
 
 #[cfg(feature = "serde")]
@@ -155,15 +155,18 @@ fn test_binary_to_uuid_standard_rep() {
         uuid
     );
 
-    assert!(bin
-        .to_uuid_with_representation(UuidRepresentation::CSharpLegacy)
-        .is_err());
-    assert!(bin
-        .to_uuid_with_representation(UuidRepresentation::PythonLegacy)
-        .is_err());
-    assert!(bin
-        .to_uuid_with_representation(UuidRepresentation::PythonLegacy)
-        .is_err());
+    assert!(
+        bin.to_uuid_with_representation(UuidRepresentation::CSharpLegacy)
+            .is_err()
+    );
+    assert!(
+        bin.to_uuid_with_representation(UuidRepresentation::PythonLegacy)
+            .is_err()
+    );
+    assert!(
+        bin.to_uuid_with_representation(UuidRepresentation::PythonLegacy)
+            .is_err()
+    );
 }
 
 #[test]
@@ -178,15 +181,18 @@ fn test_binary_to_uuid_explicitly_standard_rep() {
         uuid
     );
 
-    assert!(bin
-        .to_uuid_with_representation(UuidRepresentation::CSharpLegacy)
-        .is_err());
-    assert!(bin
-        .to_uuid_with_representation(UuidRepresentation::PythonLegacy)
-        .is_err());
-    assert!(bin
-        .to_uuid_with_representation(UuidRepresentation::PythonLegacy)
-        .is_err());
+    assert!(
+        bin.to_uuid_with_representation(UuidRepresentation::CSharpLegacy)
+            .is_err()
+    );
+    assert!(
+        bin.to_uuid_with_representation(UuidRepresentation::PythonLegacy)
+            .is_err()
+    );
+    assert!(
+        bin.to_uuid_with_representation(UuidRepresentation::PythonLegacy)
+            .is_err()
+    );
 }
 
 #[test]
@@ -195,9 +201,10 @@ fn test_binary_to_uuid_java_rep() {
     let bin = Binary::from_uuid_with_representation(uuid, UuidRepresentation::JavaLegacy);
 
     assert!(bin.to_uuid().is_err());
-    assert!(bin
-        .to_uuid_with_representation(UuidRepresentation::Standard)
-        .is_err());
+    assert!(
+        bin.to_uuid_with_representation(UuidRepresentation::Standard)
+            .is_err()
+    );
 
     assert_eq!(
         bin.to_uuid_with_representation(UuidRepresentation::JavaLegacy)
@@ -212,9 +219,10 @@ fn test_binary_to_uuid_csharp_legacy_rep() {
     let bin = Binary::from_uuid_with_representation(uuid, UuidRepresentation::CSharpLegacy);
 
     assert!(bin.to_uuid().is_err());
-    assert!(bin
-        .to_uuid_with_representation(UuidRepresentation::Standard)
-        .is_err());
+    assert!(
+        bin.to_uuid_with_representation(UuidRepresentation::Standard)
+            .is_err()
+    );
 
     assert_eq!(
         bin.to_uuid_with_representation(UuidRepresentation::CSharpLegacy)
@@ -229,9 +237,10 @@ fn test_binary_to_uuid_python_legacy_rep() {
     let bin = Binary::from_uuid_with_representation(uuid, UuidRepresentation::PythonLegacy);
 
     assert!(bin.to_uuid().is_err());
-    assert!(bin
-        .to_uuid_with_representation(UuidRepresentation::Standard)
-        .is_err());
+    assert!(
+        bin.to_uuid_with_representation(UuidRepresentation::Standard)
+            .is_err()
+    );
 
     assert_eq!(
         bin.to_uuid_with_representation(UuidRepresentation::PythonLegacy)
@@ -275,4 +284,30 @@ fn deserialize_uuid_from_string() {
     let wrapper: UuidWrapper = crate::deserialize_from_slice(raw_doc.as_bytes())
         .expect("failed to deserialize raw document");
     assert_eq!(wrapper.uuid, uuid);
+}
+
+#[test]
+fn try_parse() {
+    const ID: Uuid = Uuid::try_parse("67e55044-10b1-426f-9247-bb680e5fe0c8").unwrap();
+
+    assert_eq!(
+        ID,
+        Uuid::parse_str("67e55044-10b1-426f-9247-bb680e5fe0c8").unwrap()
+    );
+    assert_eq!(
+        Uuid::try_parse("67e5504410b1426f9247bb680e5fe0c8"),
+        Some(ID)
+    );
+    assert_eq!(
+        Uuid::try_parse("{67e55044-10b1-426f-9247-bb680e5fe0c8}"),
+        Some(ID)
+    );
+    assert_eq!(
+        Uuid::try_parse("urn:uuid:67E55044-10B1-426F-9247-BB680E5FE0C8"),
+        Some(ID)
+    );
+    assert_eq!(
+        Uuid::try_parse("67e55044-10b1-426f-9247-bb680e5fe0cz"),
+        None
+    );
 }

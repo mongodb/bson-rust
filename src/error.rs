@@ -12,6 +12,7 @@ pub use oid::ObjectIdErrorKind;
 pub use uuid::UuidErrorKind;
 pub use value_access::ValueAccessErrorKind;
 
+/// The result type for all methods that can return an error in the `bson` crate.
 pub type Result<T> = std::result::Result<T, Error>;
 
 /// An error that can occur in the `bson` crate.
@@ -82,7 +83,7 @@ pub enum ErrorKind {
 
     /// A general error occurred during deserialization. This variant is constructed in the
     /// [`serde::de::Error`] implementation for the [`Error`](struct@Error) type.
-    #[cfg(feature = "serde")]
+    #[cfg(any(feature = "serde", feature = "facet-unstable"))]
     #[error("A deserialization-related error occurred")]
     #[non_exhaustive]
     Deserialization {},
@@ -107,7 +108,7 @@ pub enum ErrorKind {
 
     /// A general error occurred during serialization. This variant is constructed in the
     /// [`serde::ser::Error`] implementation for the [`Error`](struct@Error) type.
-    #[cfg(feature = "serde")]
+    #[cfg(any(feature = "serde", feature = "facet-unstable"))]
     #[error("A serialization error occurred")]
     #[non_exhaustive]
     Serialization {},
@@ -118,6 +119,19 @@ pub enum ErrorKind {
     TooLargeUnsignedInteger {
         /// The too-large unsigned integer.
         n: u64,
+    },
+
+    /// A cstring exceeded the maximum parsing length.
+    #[cfg(feature = "sfp-internal")]
+    #[error("cstring exceeded the maximum parsing length ({max_parse_len} bytes)")]
+    #[non_exhaustive]
+    #[doc(hidden)]
+    TooLongCStr {
+        /// The configured maximum parsing length.
+        max_parse_len: usize,
+
+        /// The bytes parsed before the maximum parsing length was reached.
+        bytes: Vec<u8>,
     },
 
     /// Invalid UTF-8 bytes were encountered.
@@ -145,6 +159,11 @@ pub enum ErrorKind {
     #[error("An IO error occurred")]
     #[non_exhaustive]
     Io {},
+
+    /// A recursion limit was reached.
+    #[error("Recursion limit reached")]
+    #[non_exhaustive]
+    RecursionLimit {},
 }
 
 impl From<ErrorKind> for Error {
@@ -218,7 +237,7 @@ impl Error {
         Self::from(ErrorKind::DateTime {}).with_message(message)
     }
 
-    #[cfg(feature = "serde")]
+    #[cfg(any(feature = "serde", feature = "facet-unstable"))]
     pub(crate) fn serialization(message: impl ToString) -> Self {
         Self::from(ErrorKind::Serialization {}).with_message(message)
     }
@@ -228,7 +247,7 @@ impl Error {
         Self::serialization(format!("invalid document key type: {}", key.as_ref()))
     }
 
-    #[cfg(feature = "serde")]
+    #[cfg(any(feature = "serde", feature = "facet-unstable"))]
     pub(crate) fn deserialization(message: impl ToString) -> Self {
         Self::from(ErrorKind::Deserialization {}).with_message(message)
     }
@@ -250,5 +269,14 @@ impl Error {
     #[cfg(feature = "serde")]
     pub(crate) fn too_large_integer(n: u64) -> Self {
         Self::from(ErrorKind::TooLargeUnsignedInteger { n })
+    }
+
+    pub(crate) fn recursion_limit() -> Self {
+        ErrorKind::RecursionLimit {}.into()
+    }
+
+    #[cfg(all(test, not(feature = "unbounded-depth")))]
+    pub(crate) fn is_recursion_limit(&self) -> bool {
+        matches!(self.kind, ErrorKind::RecursionLimit { .. })
     }
 }

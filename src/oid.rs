@@ -6,11 +6,13 @@ use std::{convert::TryInto, time::SystemTime};
 use std::{
     fmt,
     str::FromStr,
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::{
+        LazyLock,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
-use once_cell::sync::Lazy;
-use rand::{random, rng, Rng};
+use rand::{Rng, random, rng};
 
 use crate::error::{Error, Result};
 
@@ -24,8 +26,8 @@ const COUNTER_OFFSET: usize = PROCESS_ID_OFFSET + PROCESS_ID_SIZE;
 
 const MAX_U24: usize = 0xFF_FFFF;
 
-static OID_COUNTER: Lazy<AtomicUsize> =
-    Lazy::new(|| AtomicUsize::new(rng().random_range(0..=MAX_U24)));
+static OID_COUNTER: LazyLock<AtomicUsize> =
+    LazyLock::new(|| AtomicUsize::new(rng().random_range(0..=MAX_U24)));
 
 /// A wrapper around a raw 12-byte ObjectId.
 ///
@@ -37,6 +39,8 @@ static OID_COUNTER: Lazy<AtomicUsize> =
 ///
 /// e.g.
 /// ```rust
+/// # #[cfg(feature = "serde")]
+/// # {
 /// use serde::{Serialize, Deserialize};
 /// use bson::oid::ObjectId;
 ///
@@ -45,12 +49,11 @@ static OID_COUNTER: Lazy<AtomicUsize> =
 ///     oid: ObjectId,
 /// }
 ///
-/// # fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
 /// let f = Foo { oid: ObjectId::new() };
 /// println!("bson: {}", bson::serialize_to_document(&f)?);
 /// println!("json: {}", serde_json::to_string(&f)?);
-/// # Ok(())
 /// # }
+/// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 /// Produces the following output:
 /// ```text
@@ -68,6 +71,8 @@ static OID_COUNTER: Lazy<AtomicUsize> =
 ///
 /// e.g.
 /// ```rust
+/// # #[cfg(all(feature = "serde", feature = "serde_with-3"))]
+/// # {
 /// use serde::{Serialize, Deserialize};
 /// use serde_with::serde_as;
 /// use bson::oid::ObjectId;
@@ -83,12 +88,11 @@ static OID_COUNTER: Lazy<AtomicUsize> =
 ///     #[serde_as(as = "object_id::AsHexString")]
 ///     oid_as_hex: ObjectId,
 /// }
-/// # fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
 /// let f = Foo { oid: ObjectId::new(), oid_as_hex: ObjectId::new() };
 /// println!("bson: {}", bson::serialize_to_document(&f)?);
 /// println!("json: {}", serde_json::to_string(&f)?);
-/// # Ok(())
 /// # }
+/// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 /// Produces the following output:
 /// ```text
@@ -96,6 +100,7 @@ static OID_COUNTER: Lazy<AtomicUsize> =
 /// json: {"oid":{"$oid":"63ceeffd37518221cdc6cda2"},"oid_as_hex":"63ceeffd37518221cdc6cda3"}
 /// ```
 #[derive(Clone, Copy, PartialEq, PartialOrd, Eq, Ord, Hash)]
+#[cfg_attr(feature = "facet-unstable", derive(facet::Facet), facet(opaque = crate::facet::opaque::ObjectIdAdapter))]
 pub struct ObjectId {
     id: [u8; 12],
 }
@@ -152,6 +157,18 @@ impl ObjectId {
         Self::from_bytes(bytes)
     }
 
+    pub(crate) fn parse(bytes: &[u8]) -> Result<Self> {
+        let arr: [u8; 12] = bytes
+            .try_into()
+            .map_err(|e: std::array::TryFromSliceError| Error::malformed_bytes(e))?;
+        Ok(Self::from_bytes(arr))
+    }
+
+    #[cfg(feature = "facet-unstable")]
+    pub(crate) fn as_bytes_slice(&self) -> &[u8] {
+        &self.id
+    }
+
     /// Creates an ObjectID using a 12-byte (24-char) hexadecimal string.
     pub fn parse_str(s: impl AsRef<str>) -> Result<ObjectId> {
         let s = s.as_ref();
@@ -204,7 +221,7 @@ impl ObjectId {
 
     /// Generate a random 5-byte array.
     fn gen_process_id() -> [u8; 5] {
-        static BUF: Lazy<[u8; 5]> = Lazy::new(random);
+        static BUF: LazyLock<[u8; 5]> = LazyLock::new(random);
 
         *BUF
     }

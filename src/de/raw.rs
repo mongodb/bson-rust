@@ -1,27 +1,12 @@
 use std::borrow::Cow;
 
 use serde::{
-    de::{value::BorrowedStrDeserializer, Error as SerdeError, IntoDeserializer, MapAccess},
-    forward_to_deserialize_any,
     Deserializer as SerdeDeserializer,
+    de::{Error as SerdeError, IntoDeserializer, value::BorrowedStrDeserializer},
+    forward_to_deserialize_any,
 };
 
 use crate::{
-    base64,
-    oid::ObjectId,
-    raw::{
-        RawBinaryRef,
-        RawElement,
-        RawIter,
-        Utf8LossyBson,
-        Utf8LossyJavaScriptCodeWithScope,
-        RAW_ARRAY_NEWTYPE,
-        RAW_BSON_NEWTYPE,
-        RAW_DOCUMENT_NEWTYPE,
-    },
-    serde_helpers::{HUMAN_READABLE_NEWTYPE, UTF8_LOSSY_NEWTYPE},
-    spec::{BinarySubtype, ElementType},
-    uuid::UUID_NEWTYPE_NAME,
     DateTime,
     DbPointer,
     Decimal128,
@@ -32,13 +17,30 @@ use crate::{
     RawRegexRef,
     Regex,
     Timestamp,
+    base64,
+    oid::ObjectId,
+    raw::{
+        RAW_ARRAY_NEWTYPE,
+        RAW_BSON_NEWTYPE,
+        RAW_DOCUMENT_NEWTYPE,
+        RawBinaryRef,
+        RawElement,
+        RawIter,
+        Utf8LossyBson,
+        Utf8LossyJavaScriptCodeWithScope,
+        check_recursion_limit,
+    },
+    serde_helpers::HUMAN_READABLE_NEWTYPE,
+    spec::{BinarySubtype, ElementType},
+    utf8_lossy::UTF8_LOSSY_NEWTYPE,
+    uuid::UUID_NEWTYPE_NAME,
 };
 
 use super::{DeserializerHint, Error, Result};
 use crate::de::serde::MapDeserializer;
 
-/// Deserializer mapping from raw bson to serde's data model.
-pub(crate) struct Deserializer<'de> {
+/// Deserializer for deserializing raw BSON bytes.
+pub struct RawDeserializer<'de> {
     element: RawElement<'de>,
     options: DeserializerOptions,
 }
@@ -47,15 +49,29 @@ pub(crate) struct Deserializer<'de> {
 struct DeserializerOptions {
     utf8_lossy: bool,
     human_readable: bool,
+    depth: u32,
 }
 
-impl<'de> Deserializer<'de> {
-    pub(crate) fn new(buf: &'de [u8]) -> Result<Self> {
+impl DeserializerOptions {
+    fn deeper(&self) -> Self {
+        Self {
+            depth: self.depth.saturating_add(1),
+            ..self.clone()
+        }
+    }
+}
+
+impl<'de> RawDeserializer<'de> {
+    /// Construct a `RawDeserializer` with the provided bytes. Returns an error if the basic
+    /// structure of the bytes is invalid.
+    pub fn new(buf: &'de [u8]) -> Result<Self> {
+        RawDocument::from_bytes(buf)?;
         Ok(Self {
-            element: RawElement::toplevel(buf)?,
+            element: RawElement::toplevel(buf),
             options: DeserializerOptions {
                 utf8_lossy: false,
                 human_readable: false,
+                depth: 0,
             },
         })
     }
@@ -66,6 +82,9 @@ impl<'de> Deserializer<'de> {
 
     /// Deserialize the element, using the type of the element along with the
     /// provided hint to determine how to visit the data.
+    ///
+    /// Non-recursive cases are delegated to helper functions to keep stack accumulation during
+    /// recursion minimal.
     fn deserialize_hint<V>(&self, visitor: V, hint: DeserializerHint) -> Result<V::Value>
     where
         V: serde::de::Visitor<'de>,
@@ -73,39 +92,14 @@ impl<'de> Deserializer<'de> {
         if self.options.utf8_lossy {
             if let Some(lossy) = self.element.value_utf8_lossy_inner()? {
                 return match lossy {
-                    Utf8LossyBson::String(s) => visitor.visit_string(s),
-                    Utf8LossyBson::RegularExpression(re) => {
-                        visitor.visit_map(RegexAccess::new(BsonCow::Owned(re)))
+                    Utf8LossyBson::JavaScriptCodeWithScope(jsc) => {
+                        self.deserialize_code_with_scope(visitor, BsonCow::Owned(jsc), hint)
                     }
-                    Utf8LossyBson::JavaScriptCode(code) => visitor.visit_map(MapDeserializer::new(
-                        doc! { "$code": code },
-                        crate::de::serde::DeserializerOptions {
-                            human_readable: Some(false),
-                        },
-                    )),
-                    Utf8LossyBson::JavaScriptCodeWithScope(jsc) => visitor.visit_map(
-                        CodeWithScopeAccess::new(BsonCow::Owned(jsc), hint, self.options.clone()),
-                    ),
-                    Utf8LossyBson::DbPointer(dbp) => {
-                        visitor.visit_map(DbPointerAccess::new(BsonCow::Owned(dbp), hint))
-                    }
-                    Utf8LossyBson::Symbol(s) => visitor.visit_map(MapDeserializer::new(
-                        doc! { "$symbol": s },
-                        crate::de::serde::DeserializerOptions {
-                            human_readable: Some(false),
-                        },
-                    )),
+                    leaf => self.deserialize_utf8_lossy_leaf(visitor, leaf, hint),
                 };
             }
         }
         match self.value()? {
-            RawBsonRef::Int32(i) => visitor.visit_i32(i),
-            RawBsonRef::Int64(i) => visitor.visit_i64(i),
-            RawBsonRef::Double(d) => visitor.visit_f64(d),
-            RawBsonRef::String(s) => visitor.visit_borrowed_str(s),
-            RawBsonRef::Boolean(b) => visitor.visit_bool(b),
-            RawBsonRef::Null => visitor.visit_unit(),
-            RawBsonRef::ObjectId(oid) => visitor.visit_map(ObjectIdAccess::new(oid, hint)),
             RawBsonRef::Document(doc) => match hint {
                 DeserializerHint::RawBson => visitor.visit_map(RawDocumentAccess::new(doc)),
                 _ => visitor.visit_map(DocumentAccess::new(doc, self.options.clone())?),
@@ -116,6 +110,37 @@ impl<'de> Deserializer<'de> {
                 }
                 _ => visitor.visit_seq(DocumentAccess::new(arr.as_doc(), self.options.clone())?),
             },
+            RawBsonRef::JavaScriptCodeWithScope(jsc) => {
+                self.deserialize_code_with_scope(visitor, BsonCow::Borrowed(jsc), hint)
+            }
+            leaf => self.deserialize_leaf(visitor, leaf, hint),
+        }
+    }
+
+    /// Visit a value that does not recurse into another document.
+    #[inline(never)]
+    fn deserialize_leaf<V>(
+        &self,
+        visitor: V,
+        value: RawBsonRef<'de>,
+        hint: DeserializerHint,
+    ) -> Result<V::Value>
+    where
+        V: serde::de::Visitor<'de>,
+    {
+        match value {
+            RawBsonRef::Document(_)
+            | RawBsonRef::Array(_)
+            | RawBsonRef::JavaScriptCodeWithScope(_) => Err(Error::deserialization(
+                "internal error: recursive value passed to leaf handler",
+            )),
+            RawBsonRef::Int32(i) => visitor.visit_i32(i),
+            RawBsonRef::Int64(i) => visitor.visit_i64(i),
+            RawBsonRef::Double(d) => visitor.visit_f64(d),
+            RawBsonRef::String(s) => visitor.visit_borrowed_str(s),
+            RawBsonRef::Boolean(b) => visitor.visit_bool(b),
+            RawBsonRef::Null => visitor.visit_unit(),
+            RawBsonRef::ObjectId(oid) => visitor.visit_map(SingleFieldAccess::oid(oid, hint)),
             RawBsonRef::Binary(bin) => {
                 if let DeserializerHint::BinarySubtype(expected_subtype) = hint {
                     if bin.subtype != expected_subtype {
@@ -136,9 +161,7 @@ impl<'de> Deserializer<'de> {
                     }
                 }
             }
-            RawBsonRef::Undefined => {
-                visitor.visit_map(RawBsonAccess::new("$undefined", BsonContent::Boolean(true)))
-            }
+            RawBsonRef::Undefined => visitor.visit_map(SingleFieldAccess::undef()),
             RawBsonRef::DateTime(dt) => {
                 let mut d = DateTimeDeserializer::new(dt, hint);
                 visitor.visit_map(DateTimeAccess {
@@ -146,34 +169,75 @@ impl<'de> Deserializer<'de> {
                 })
             }
             RawBsonRef::RegularExpression(re) => {
-                visitor.visit_map(RegexAccess::new(BsonCow::Borrowed(re)))
+                visitor.visit_map(SingleFieldAccess::regex(BsonCow::Borrowed(re)))
             }
             RawBsonRef::DbPointer(dbp) => {
-                visitor.visit_map(DbPointerAccess::new(BsonCow::Borrowed(dbp), hint))
+                visitor.visit_map(SingleFieldAccess::db_pointer(BsonCow::Borrowed(dbp), hint))
             }
-            RawBsonRef::JavaScriptCode(s) => {
-                visitor.visit_map(RawBsonAccess::new("$code", BsonContent::Str(s)))
-            }
-            RawBsonRef::JavaScriptCodeWithScope(jsc) => visitor.visit_map(
-                CodeWithScopeAccess::new(BsonCow::Borrowed(jsc), hint, self.options.clone()),
-            ),
-            RawBsonRef::Symbol(s) => {
-                visitor.visit_map(RawBsonAccess::new("$symbol", BsonContent::Str(s)))
-            }
+            RawBsonRef::JavaScriptCode(s) => visitor.visit_map(SingleFieldAccess::code(s)),
+            RawBsonRef::Symbol(s) => visitor.visit_map(SingleFieldAccess::symbol(s)),
             RawBsonRef::Timestamp(ts) => {
                 let mut d = TimestampDeserializer::new(ts);
                 visitor.visit_map(TimestampAccess {
                     deserializer: &mut d,
                 })
             }
-            RawBsonRef::Decimal128(d128) => visitor.visit_map(Decimal128Access::new(d128)),
-            RawBsonRef::MaxKey => {
-                visitor.visit_map(RawBsonAccess::new("$maxKey", BsonContent::Int32(1)))
-            }
-            RawBsonRef::MinKey => {
-                visitor.visit_map(RawBsonAccess::new("$minKey", BsonContent::Int32(1)))
-            }
+            RawBsonRef::Decimal128(d128) => visitor.visit_map(SingleFieldAccess::decimal128(d128)),
+            RawBsonRef::MaxKey => visitor.visit_map(SingleFieldAccess::max_key()),
+            RawBsonRef::MinKey => visitor.visit_map(SingleFieldAccess::min_key()),
         }
+    }
+
+    /// Visit a utf8-lossy value that does not recurse into another document.
+    #[inline(never)]
+    fn deserialize_utf8_lossy_leaf<V>(
+        &self,
+        visitor: V,
+        value: Utf8LossyBson<'de>,
+        hint: DeserializerHint,
+    ) -> Result<V::Value>
+    where
+        V: serde::de::Visitor<'de>,
+    {
+        match value {
+            Utf8LossyBson::JavaScriptCodeWithScope(_) => Err(Error::deserialization(
+                "internal error: recursive value passed to leaf handler",
+            )),
+            Utf8LossyBson::String(s) => visitor.visit_string(s),
+            Utf8LossyBson::RegularExpression(re) => {
+                visitor.visit_map(SingleFieldAccess::regex(BsonCow::Owned(re)))
+            }
+            Utf8LossyBson::JavaScriptCode(code) => visitor.visit_map(MapDeserializer::new(
+                doc! { "$code": code },
+                crate::de::serde::DeserializerOptions {
+                    human_readable: Some(false),
+                },
+            )),
+            Utf8LossyBson::DbPointer(dbp) => {
+                visitor.visit_map(SingleFieldAccess::db_pointer(BsonCow::Owned(dbp), hint))
+            }
+            Utf8LossyBson::Symbol(s) => visitor.visit_map(MapDeserializer::new(
+                doc! { "$symbol": s },
+                crate::de::serde::DeserializerOptions {
+                    human_readable: Some(false),
+                },
+            )),
+        }
+    }
+
+    /// CodeWithScope is recursive, but it also has a large stack cost from `CodeWithScopeAccess`,
+    /// so it gets its own helper to isolate that from the common recursive path.
+    #[inline(never)]
+    fn deserialize_code_with_scope<V>(
+        &self,
+        visitor: V,
+        jsc: BsonCow<RawJavaScriptCodeWithScopeRef<'de>, Utf8LossyJavaScriptCodeWithScope<'de>>,
+        hint: DeserializerHint,
+    ) -> Result<V::Value>
+    where
+        V: serde::de::Visitor<'de>,
+    {
+        visitor.visit_map(CodeWithScopeAccess::new(jsc, hint, self.options.clone()))
     }
 
     fn get_string(&self) -> Result<Cow<'de, str>> {
@@ -184,7 +248,7 @@ impl<'de> Deserializer<'de> {
                 _ => {
                     return Err(Error::deserialization(
                         "internal error: unexpected non-string",
-                    ))
+                    ));
                 }
             };
             Ok(Cow::Owned(s))
@@ -199,7 +263,7 @@ impl<'de> Deserializer<'de> {
     }
 }
 
-impl<'de> serde::de::Deserializer<'de> for Deserializer<'de> {
+impl<'de> serde::de::Deserializer<'de> for RawDeserializer<'de> {
     type Error = Error;
 
     #[inline]
@@ -238,7 +302,7 @@ impl<'de> serde::de::Deserializer<'de> for Deserializer<'de> {
                     _ => {
                         return Err(Error::deserialization(
                             "internal error: unexpected non-document",
-                        ))
+                        ));
                     }
                 };
                 visitor.visit_enum(DocumentAccess::new(doc, self.options.clone())?)
@@ -252,7 +316,7 @@ impl<'de> serde::de::Deserializer<'de> for Deserializer<'de> {
         V: serde::de::Visitor<'de>,
     {
         match self.element.element_type() {
-            ElementType::ObjectId => visitor.visit_borrowed_bytes(self.element.slice()),
+            ElementType::ObjectId => visitor.visit_borrowed_bytes(self.element.value_raw().bytes()),
             _ => self.deserialize_any(visitor),
         }
     }
@@ -324,6 +388,7 @@ struct DocumentAccess<'de> {
 
 impl<'de> DocumentAccess<'de> {
     fn new(doc: &'de RawDocument, options: DeserializerOptions) -> Result<Self> {
+        check_recursion_limit(options.depth)?;
         Ok(Self {
             iter: doc.iter_elements(),
             elem: None,
@@ -336,18 +401,18 @@ impl<'de> DocumentAccess<'de> {
         Ok(())
     }
 
-    fn deserializer(self) -> Result<Deserializer<'de>> {
+    fn deserializer(self) -> Result<RawDeserializer<'de>> {
         let elem = match self.elem {
             Some(e) => e,
             None => {
                 return Err(Error::deserialization(
                     "internal error: no element for deserializer",
-                ))
+                ));
             }
         };
-        Ok(Deserializer {
+        Ok(RawDeserializer {
             element: elem,
-            options: self.options,
+            options: self.options.deeper(),
         })
     }
 }
@@ -374,9 +439,9 @@ impl<'de> serde::de::MapAccess<'de> for DocumentAccess<'de> {
     {
         match &self.elem {
             None => Err(Error::deserialization("too many values requested")),
-            Some(elem) => seed.deserialize(Deserializer {
+            Some(elem) => seed.deserialize(RawDeserializer {
                 element: elem.clone(),
-                options: self.options.clone(),
+                options: self.options.deeper(),
             }),
         }
     }
@@ -396,9 +461,9 @@ impl<'de> serde::de::SeqAccess<'de> for DocumentAccess<'de> {
         match &self.elem {
             None => Ok(None),
             Some(elem) => seed
-                .deserialize(Deserializer {
+                .deserialize(RawDeserializer {
                     element: elem.clone(),
-                    options: self.options.clone(),
+                    options: self.options.deeper(),
                 })
                 .map(Some),
         }
@@ -585,45 +650,150 @@ impl<'de> serde::de::Deserializer<'de> for RawDocumentDeserializer<'de> {
     }
 }
 
-struct ObjectIdAccess {
-    oid: ObjectId,
-    visited: bool,
-    hint: DeserializerHint,
+pub(crate) struct SingleFieldAccess<D> {
+    key: &'static str,
+    deserializer: Option<D>,
 }
 
-impl ObjectIdAccess {
-    fn new(oid: ObjectId, hint: DeserializerHint) -> Self {
-        Self {
-            oid,
-            visited: false,
-            hint,
+impl SingleFieldAccess<()> {
+    fn oid(oid: ObjectId, hint: DeserializerHint) -> SingleFieldAccess<ObjectIdDeserializer> {
+        SingleFieldAccess {
+            key: "$oid",
+            deserializer: Some(ObjectIdDeserializer { oid, hint }),
+        }
+    }
+
+    fn undef() -> SingleFieldAccess<RawBsonDeserializer<'static>> {
+        SingleFieldAccess {
+            key: "$undefined",
+            deserializer: Some(RawBsonDeserializer {
+                value: BsonContent::Boolean(true),
+            }),
+        }
+    }
+
+    fn code<'a>(s: &'a str) -> SingleFieldAccess<RawBsonDeserializer<'a>> {
+        SingleFieldAccess {
+            key: "$code",
+            deserializer: Some(RawBsonDeserializer {
+                value: BsonContent::Str(s),
+            }),
+        }
+    }
+
+    fn symbol<'a>(s: &'a str) -> SingleFieldAccess<RawBsonDeserializer<'a>> {
+        SingleFieldAccess {
+            key: "$symbol",
+            deserializer: Some(RawBsonDeserializer {
+                value: BsonContent::Str(s),
+            }),
+        }
+    }
+
+    pub(crate) fn decimal128(d: Decimal128) -> SingleFieldAccess<Decimal128Deserializer> {
+        SingleFieldAccess {
+            key: "$numberDecimalBytes",
+            deserializer: Some(Decimal128Deserializer(d)),
+        }
+    }
+
+    fn max_key() -> SingleFieldAccess<RawBsonDeserializer<'static>> {
+        SingleFieldAccess {
+            key: "$maxKey",
+            deserializer: Some(RawBsonDeserializer {
+                value: BsonContent::Int32(1),
+            }),
+        }
+    }
+
+    fn min_key() -> SingleFieldAccess<RawBsonDeserializer<'static>> {
+        SingleFieldAccess {
+            key: "$minKey",
+            deserializer: Some(RawBsonDeserializer {
+                value: BsonContent::Int32(1),
+            }),
+        }
+    }
+
+    fn regex<'a>(
+        re: BsonCow<RawRegexRef<'a>, Regex>,
+    ) -> SingleFieldAccess<MapAccessDeserializer<RegexAccess<'a>>> {
+        SingleFieldAccess {
+            key: "$regularExpression",
+            deserializer: Some(MapAccessDeserializer(RegexAccess::new(re))),
+        }
+    }
+
+    fn db_pointer<'a>(
+        dbp: BsonCow<RawDbPointerRef<'a>, DbPointer>,
+        hint: DeserializerHint,
+    ) -> SingleFieldAccess<MapAccessDeserializer<DbPointerAccess<'a>>> {
+        SingleFieldAccess {
+            key: "$dbPointer",
+            deserializer: Some(MapAccessDeserializer(DbPointerAccess::new(dbp, hint))),
         }
     }
 }
 
-impl<'de> serde::de::MapAccess<'de> for ObjectIdAccess {
+impl<'de, D: serde::de::Deserializer<'de, Error = Error>> serde::de::MapAccess<'de>
+    for SingleFieldAccess<D>
+{
     type Error = Error;
 
     fn next_key_seed<K>(&mut self, seed: K) -> Result<Option<K::Value>>
     where
         K: serde::de::DeserializeSeed<'de>,
     {
-        if self.visited {
+        if self.deserializer.is_none() {
             return Ok(None);
         }
-        self.visited = true;
-        seed.deserialize(FieldDeserializer { field_name: "$oid" })
-            .map(Some)
+        seed.deserialize(FieldDeserializer {
+            field_name: self.key,
+        })
+        .map(Some)
     }
 
     fn next_value_seed<V>(&mut self, seed: V) -> Result<V::Value>
     where
         V: serde::de::DeserializeSeed<'de>,
     {
-        seed.deserialize(ObjectIdDeserializer {
-            oid: self.oid,
-            hint: self.hint,
-        })
+        let de = self
+            .deserializer
+            .take()
+            .ok_or_else(|| Error::deserialization("value already consumed"))?;
+        seed.deserialize(de)
+    }
+}
+
+struct MapAccessDeserializer<A>(A);
+
+impl<'de, A: serde::de::MapAccess<'de, Error = Error>> serde::de::Deserializer<'de>
+    for MapAccessDeserializer<A>
+{
+    type Error = Error;
+
+    fn deserialize_any<V>(self, visitor: V) -> Result<V::Value>
+    where
+        V: serde::de::Visitor<'de>,
+    {
+        visitor.visit_map(self.0)
+    }
+
+    fn deserialize_newtype_struct<V>(self, _name: &'static str, visitor: V) -> Result<V::Value>
+    where
+        V: serde::de::Visitor<'de>,
+    {
+        visitor.visit_newtype_struct(self)
+    }
+
+    fn is_human_readable(&self) -> bool {
+        false
+    }
+
+    serde::forward_to_deserialize_any! {
+        bool u8 u16 u32 u64 i8 i16 i32 i64 f32 f64 char str string seq
+        bytes byte_buf map struct option unit
+        ignored_any unit_struct tuple_struct tuple enum identifier
     }
 }
 
@@ -657,46 +827,7 @@ impl<'de> serde::de::Deserializer<'de> for ObjectIdDeserializer {
     }
 }
 
-pub(crate) struct Decimal128Access {
-    decimal: Decimal128,
-    visited: bool,
-}
-
-impl Decimal128Access {
-    pub(crate) fn new(decimal: Decimal128) -> Self {
-        Self {
-            decimal,
-            visited: false,
-        }
-    }
-}
-
-impl<'de> serde::de::MapAccess<'de> for Decimal128Access {
-    type Error = Error;
-
-    fn next_key_seed<K>(&mut self, seed: K) -> Result<Option<K::Value>>
-    where
-        K: serde::de::DeserializeSeed<'de>,
-    {
-        if self.visited {
-            return Ok(None);
-        }
-        self.visited = true;
-        seed.deserialize(FieldDeserializer {
-            field_name: "$numberDecimalBytes",
-        })
-        .map(Some)
-    }
-
-    fn next_value_seed<V>(&mut self, seed: V) -> Result<V::Value>
-    where
-        V: serde::de::DeserializeSeed<'de>,
-    {
-        seed.deserialize(Decimal128Deserializer(self.decimal))
-    }
-}
-
-struct Decimal128Deserializer(Decimal128);
+pub(crate) struct Decimal128Deserializer(Decimal128);
 
 impl<'de> serde::de::Deserializer<'de> for Decimal128Deserializer {
     type Error = Error;
@@ -1103,7 +1234,7 @@ impl<'de> serde::de::Deserializer<'de> for &CodeWithScopeAccess<'de> {
                 };
                 match self.hint {
                     DeserializerHint::RawBson => visitor.visit_map(RawDocumentAccess::new(scope)),
-                    _ => visitor.visit_map(DocumentAccess::new(scope, self.options.clone())?),
+                    _ => visitor.visit_map(DocumentAccess::new(scope, self.options.deeper())?),
                 }
             }
             CodeWithScopeDeserializationStage::Done => Err(Error::end_of_stream()),
@@ -1150,7 +1281,7 @@ impl<'de> DbPointerAccess<'de> {
         Self {
             dbp,
             hint,
-            stage: DbPointerDeserializationStage::TopLevel,
+            stage: DbPointerDeserializationStage::Namespace,
         }
     }
 }
@@ -1163,7 +1294,6 @@ impl<'de> serde::de::MapAccess<'de> for DbPointerAccess<'de> {
         K: serde::de::DeserializeSeed<'de>,
     {
         let name = match self.stage {
-            DbPointerDeserializationStage::TopLevel => "$dbPointer",
             DbPointerDeserializationStage::Namespace => "$ref",
             DbPointerDeserializationStage::Id => "$id",
             DbPointerDeserializationStage::Done => return Ok(None),
@@ -1188,14 +1318,6 @@ impl<'de> serde::de::Deserializer<'de> for &mut DbPointerAccess<'de> {
         V: serde::de::Visitor<'de>,
     {
         match self.stage {
-            DbPointerDeserializationStage::TopLevel => {
-                self.stage = DbPointerDeserializationStage::Done;
-                visitor.visit_map(DbPointerAccess {
-                    dbp: self.dbp.clone(),
-                    hint: self.hint,
-                    stage: DbPointerDeserializationStage::Namespace,
-                })
-            }
             DbPointerDeserializationStage::Namespace => {
                 self.stage = DbPointerDeserializationStage::Id;
                 match &self.dbp {
@@ -1209,7 +1331,7 @@ impl<'de> serde::de::Deserializer<'de> for &mut DbPointerAccess<'de> {
                     BsonCow::Borrowed(dbp) => dbp.id,
                     BsonCow::Owned(dbp) => dbp.id,
                 };
-                visitor.visit_map(ObjectIdAccess::new(oid, self.hint))
+                visitor.visit_map(SingleFieldAccess::oid(oid, self.hint))
             }
             DbPointerDeserializationStage::Done => {
                 Err(Error::custom("DbPointer fully deserialized already"))
@@ -1237,7 +1359,6 @@ impl<'de> serde::de::Deserializer<'de> for &mut DbPointerAccess<'de> {
 
 #[derive(Debug)]
 enum DbPointerDeserializationStage {
-    TopLevel,
     Namespace,
     Id,
     Done,
@@ -1256,7 +1377,7 @@ impl<'de> RegexAccess<'de> {
     fn new(re: BsonCow<RawRegexRef<'de>, Regex>) -> Self {
         Self {
             re,
-            stage: RegexDeserializationStage::TopLevel,
+            stage: RegexDeserializationStage::Pattern,
         }
     }
 }
@@ -1269,7 +1390,6 @@ impl<'de> serde::de::MapAccess<'de> for RegexAccess<'de> {
         K: serde::de::DeserializeSeed<'de>,
     {
         let name = match self.stage {
-            RegexDeserializationStage::TopLevel => "$regularExpression",
             RegexDeserializationStage::Pattern => "pattern",
             RegexDeserializationStage::Options => "options",
             RegexDeserializationStage::Done => return Ok(None),
@@ -1282,9 +1402,6 @@ impl<'de> serde::de::MapAccess<'de> for RegexAccess<'de> {
     where
         V: serde::de::DeserializeSeed<'de>,
     {
-        if matches!(self.stage, RegexDeserializationStage::Done) {
-            return Err(Error::custom("Regex fully deserialized already"));
-        }
         seed.deserialize(self)
     }
 }
@@ -1297,13 +1414,6 @@ impl<'de> serde::de::Deserializer<'de> for &mut RegexAccess<'de> {
         V: serde::de::Visitor<'de>,
     {
         match self.stage {
-            RegexDeserializationStage::TopLevel => {
-                self.stage = RegexDeserializationStage::Done;
-                visitor.visit_map(RegexAccess {
-                    re: self.re.clone(),
-                    stage: RegexDeserializationStage::Pattern,
-                })
-            }
             RegexDeserializationStage::Pattern => {
                 self.stage = RegexDeserializationStage::Options;
                 match &self.re {
@@ -1344,18 +1454,9 @@ impl<'de> serde::de::Deserializer<'de> for &mut RegexAccess<'de> {
 
 #[derive(Debug)]
 enum RegexDeserializationStage {
-    TopLevel,
     Pattern,
     Options,
     Done,
-}
-
-/// Helper access struct for visiting the extended JSON model of simple BSON types.
-/// e.g. Symbol, Timestamp, etc.
-struct RawBsonAccess<'a> {
-    key: &'static str,
-    value: BsonContent<'a>,
-    first: bool,
 }
 
 /// Enum value representing some cached BSON data needed to represent a given
@@ -1365,42 +1466,6 @@ enum BsonContent<'a> {
     Str(&'a str),
     Int32(i32),
     Boolean(bool),
-}
-
-impl<'a> RawBsonAccess<'a> {
-    fn new(key: &'static str, value: BsonContent<'a>) -> Self {
-        Self {
-            key,
-            value,
-            first: true,
-        }
-    }
-}
-
-impl<'de> MapAccess<'de> for RawBsonAccess<'de> {
-    type Error = Error;
-
-    fn next_key_seed<K>(&mut self, seed: K) -> Result<Option<K::Value>>
-    where
-        K: serde::de::DeserializeSeed<'de>,
-    {
-        if self.first {
-            self.first = false;
-            seed.deserialize(FieldDeserializer {
-                field_name: self.key,
-            })
-            .map(Some)
-        } else {
-            Ok(None)
-        }
-    }
-
-    fn next_value_seed<V>(&mut self, seed: V) -> Result<V::Value>
-    where
-        V: serde::de::DeserializeSeed<'de>,
-    {
-        seed.deserialize(RawBsonDeserializer { value: self.value })
-    }
 }
 
 struct RawBsonDeserializer<'a> {

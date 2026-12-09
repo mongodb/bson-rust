@@ -5,68 +5,19 @@ use std::{
 };
 
 use crate::{
-    raw::{RawBsonRef, RawDocument},
-    serde_helpers::Utf8LossyDeserialization,
-    tests::LOCK,
     Bson,
+    Decimal128,
     Document,
     RawBson,
     RawDocumentBuf,
+    Utf8Lossy,
+    raw::{RawBsonRef, RawDocument},
+    tests::{LOCK, corpus::TestFile},
 };
 use pretty_assertions::assert_eq;
 use serde::{Deserialize, Deserializer};
 
 use super::run_spec_test;
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct TestFile {
-    description: String,
-    bson_type: String,
-    test_key: Option<String>,
-
-    #[serde(default)]
-    valid: Vec<Valid>,
-
-    #[serde(rename = "decodeErrors")]
-    #[serde(default)]
-    decode_errors: Vec<DecodeError>,
-
-    #[serde(rename = "parseErrors")]
-    #[serde(default)]
-    parse_errors: Vec<ParseError>,
-
-    #[allow(dead_code)]
-    deprecated: Option<bool>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Valid {
-    description: String,
-    canonical_bson: String,
-    canonical_extjson: String,
-    relaxed_extjson: Option<String>,
-    degenerate_bson: Option<String>,
-    degenerate_extjson: Option<String>,
-    #[allow(dead_code)]
-    converted_bson: Option<String>,
-    #[allow(dead_code)]
-    converted_extjson: Option<String>,
-    lossy: Option<bool>,
-}
-
-#[derive(Debug, Deserialize)]
-struct DecodeError {
-    description: String,
-    bson: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct ParseError {
-    description: String,
-    string: String,
-}
 
 struct FieldVisitor<'a, T>(&'a str, PhantomData<T>);
 
@@ -110,7 +61,7 @@ fn run_test(test: TestFile) {
 
         // these four cover the four ways to create a [`Document`] from the provided BSON.
         let documentfromreader_cb =
-            Document::decode_from_reader(canonical_bson.as_slice()).expect(&description);
+            Document::from_reader(canonical_bson.as_slice()).expect(&description);
 
         let fromreader_cb: Document =
             crate::deserialize_from_reader(canonical_bson.as_slice()).expect(&description);
@@ -122,7 +73,7 @@ fn run_test(test: TestFile) {
             crate::serialize_to_document(&documentfromreader_cb).expect(&description);
 
         let canonical_raw_document =
-            RawDocument::decode_from_bytes(canonical_bson.as_slice()).expect(&description);
+            RawDocument::from_bytes(canonical_bson.as_slice()).expect(&description);
         let document_from_raw_document: Document =
             canonical_raw_document.try_into().expect(&description);
 
@@ -143,22 +94,22 @@ fn run_test(test: TestFile) {
         // These cover the ways to serialize those [`Documents`] back to BSON.
         let mut documenttowriter_documentfromreader_cb = Vec::new();
         documentfromreader_cb
-            .encode_to_writer(&mut documenttowriter_documentfromreader_cb)
+            .to_writer(&mut documenttowriter_documentfromreader_cb)
             .expect(&description);
 
         let mut documenttowriter_fromreader_cb = Vec::new();
         fromreader_cb
-            .encode_to_writer(&mut documenttowriter_fromreader_cb)
+            .to_writer(&mut documenttowriter_fromreader_cb)
             .expect(&description);
 
         let mut documenttowriter_fromdocument_documentfromreader_cb = Vec::new();
         fromdocument_documentfromreader_cb
-            .encode_to_writer(&mut documenttowriter_fromdocument_documentfromreader_cb)
+            .to_writer(&mut documenttowriter_fromdocument_documentfromreader_cb)
             .expect(&description);
 
         let mut documenttowriter_todocument_documentfromreader_cb = Vec::new();
         todocument_documentfromreader_cb
-            .encode_to_writer(&mut documenttowriter_todocument_documentfromreader_cb)
+            .to_writer(&mut documenttowriter_todocument_documentfromreader_cb)
             .expect(&description);
 
         let tovec_documentfromreader_cb =
@@ -166,7 +117,7 @@ fn run_test(test: TestFile) {
 
         let mut documenttowriter_document_from_raw_document = Vec::new();
         document_from_raw_document
-            .encode_to_writer(&mut documenttowriter_document_from_raw_document)
+            .to_writer(&mut documenttowriter_document_from_raw_document)
             .expect(&description);
 
         // Serialize the raw versions "back" to BSON also.
@@ -185,7 +136,7 @@ fn run_test(test: TestFile) {
             if !description.contains("$regex query operator") {
                 // deserialize the field from raw Bytes into a RawBson
                 let deserializer_raw =
-                    crate::de::RawDeserializer::new(canonical_bson.as_slice()).unwrap();
+                    crate::RawDeserializer::new(canonical_bson.as_slice()).unwrap();
                 let raw_bson_field = deserializer_raw
                     .deserialize_any(FieldVisitor(test_key.as_str(), PhantomData::<RawBsonRef>))
                     .expect(&description);
@@ -197,7 +148,7 @@ fn run_test(test: TestFile) {
 
                 // deserialize the field from raw Bytes into an OwnedRawBson
                 let deserializer_raw =
-                    crate::de::RawDeserializer::new(canonical_bson.as_slice()).unwrap();
+                    crate::RawDeserializer::new(canonical_bson.as_slice()).unwrap();
                 let owned_raw_bson_field = deserializer_raw
                     .deserialize_any(FieldVisitor(test_key.as_str(), PhantomData::<RawBson>))
                     .expect(&description);
@@ -207,7 +158,7 @@ fn run_test(test: TestFile) {
 
                 // deserialize the field from raw Bytes into a Bson
                 let deserializer_value =
-                    crate::de::RawDeserializer::new(canonical_bson.as_slice()).unwrap();
+                    crate::RawDeserializer::new(canonical_bson.as_slice()).unwrap();
                 let bson_field = deserializer_value
                     .deserialize_any(FieldVisitor(test_key.as_str(), PhantomData::<Bson>))
                     .expect(&description);
@@ -349,11 +300,10 @@ fn run_test(test: TestFile) {
         if let Some(db) = valid.degenerate_bson {
             let db = hex::decode(&db).expect(&description);
 
-            let bson_to_native_db =
-                Document::decode_from_reader(db.as_slice()).expect(&description);
+            let bson_to_native_db = Document::from_reader(db.as_slice()).expect(&description);
             let mut native_to_bson_bson_to_native_db = Vec::new();
             bson_to_native_db
-                .encode_to_writer(&mut native_to_bson_bson_to_native_db)
+                .to_writer(&mut native_to_bson_bson_to_native_db)
                 .unwrap();
             assert_eq!(
                 hex::encode(native_to_bson_bson_to_native_db).to_lowercase(),
@@ -366,7 +316,7 @@ fn run_test(test: TestFile) {
                 crate::deserialize_from_reader(db.as_slice()).expect(&description);
             let mut native_to_bson_bson_to_native_db_serde = Vec::new();
             bson_to_native_db_serde
-                .encode_to_writer(&mut native_to_bson_bson_to_native_db_serde)
+                .to_writer(&mut native_to_bson_bson_to_native_db_serde)
                 .unwrap();
             assert_eq!(
                 hex::encode(native_to_bson_bson_to_native_db_serde).to_lowercase(),
@@ -375,14 +325,13 @@ fn run_test(test: TestFile) {
                 description,
             );
 
-            let document_from_raw_document: Document =
-                RawDocument::decode_from_bytes(db.as_slice())
-                    .expect(&description)
-                    .try_into()
-                    .expect(&description);
+            let document_from_raw_document: Document = RawDocument::from_bytes(db.as_slice())
+                .expect(&description)
+                .try_into()
+                .expect(&description);
             let mut documenttowriter_document_from_raw_document = Vec::new();
             document_from_raw_document
-                .encode_to_writer(&mut documenttowriter_document_from_raw_document)
+                .to_writer(&mut documenttowriter_document_from_raw_document)
                 .expect(&description);
             assert_eq!(
                 hex::encode(documenttowriter_document_from_raw_document).to_lowercase(),
@@ -476,7 +425,7 @@ fn run_test(test: TestFile) {
             json_to_native_cej
                 .as_document()
                 .unwrap()
-                .encode_to_writer(&mut native_to_bson_json_to_native_cej)
+                .to_writer(&mut native_to_bson_json_to_native_cej)
                 .unwrap();
 
             assert_eq!(
@@ -511,7 +460,7 @@ fn run_test(test: TestFile) {
                 json_to_native_dej
                     .as_document()
                     .unwrap()
-                    .encode_to_writer(&mut native_to_bson_json_to_native_dej)
+                    .to_writer(&mut native_to_bson_json_to_native_dej)
                     .unwrap();
 
                 assert_eq!(
@@ -548,7 +497,7 @@ fn run_test(test: TestFile) {
         );
         let bson = hex::decode(&decode_error.bson).expect("should decode from hex");
 
-        if let Ok(doc) = RawDocument::decode_from_bytes(bson.as_slice()) {
+        if let Ok(doc) = RawDocument::from_bytes(bson.as_slice()) {
             Document::try_from(doc).expect_err(description.as_str());
         }
 
@@ -559,21 +508,21 @@ fn run_test(test: TestFile) {
             continue;
         }
 
-        Document::decode_from_reader(bson.as_slice()).expect_err(&description);
+        Document::from_reader(bson.as_slice()).expect_err(&description);
         crate::deserialize_from_reader::<_, Document>(bson.as_slice())
             .expect_err(description.as_str());
 
         if decode_error.description.contains("invalid UTF-8") {
-            RawDocumentBuf::decode_from_reader(bson.as_slice())
-                .expect(&description)
-                .to_document_utf8_lossy()
-                .unwrap_or_else(|err| {
-                    panic!(
-                        "{}: utf8_lossy should not fail (failed with {:?})",
-                        description, err
-                    )
-                });
-            crate::deserialize_from_slice::<Utf8LossyDeserialization<Document>>(bson.as_slice())
+            Utf8Lossy::<Document>::try_from(
+                RawDocumentBuf::from_reader(bson.as_slice()).expect(&description),
+            )
+            .unwrap_or_else(|err| {
+                panic!(
+                    "{}: utf8_lossy should not fail (failed with {:?})",
+                    description, err
+                )
+            });
+            crate::deserialize_from_slice::<Utf8Lossy<Document>>(bson.as_slice())
                 .expect(&description);
         }
     }
@@ -582,6 +531,14 @@ fn run_test(test: TestFile) {
         // no special support for dbref convention
         if parse_error.description.contains("DBRef") {
             continue;
+        }
+
+        // the decimal128 parse errors are strings that must not parse as a Decimal128
+        if test.bson_type == "0x13" {
+            Decimal128::from_str(&parse_error.string).expect_err(&format!(
+                "{}: {:?}",
+                parse_error.description, parse_error.string
+            ));
         }
 
         let json: serde_json::Value = serde_json::Value::String(parse_error.string);

@@ -5,23 +5,27 @@ mod util;
 
 use super::*;
 use crate::{
-    oid::ObjectId,
-    spec::BinarySubtype,
     Binary,
     Bson,
     DateTime,
     Decimal128,
+    Document,
     Regex,
     Timestamp,
+    Utf8Lossy,
+    oid::ObjectId,
+    spec::BinarySubtype,
 };
 
 #[test]
 fn test_decimal128_doesnt_panic_on_bad_codepoint_boundary() {
     use std::str::FromStr;
     // idx 34 (Coefficient::MAX_DIGITS) on this string isn't a valid codepoint boundary
-    assert!(Decimal128::from_str("111111111111111111111111111111111❤")
-        .unwrap_err()
-        .is_decimal128_unparseable());
+    assert!(
+        Decimal128::from_str("111111111111111111111111111111111❤")
+            .unwrap_err()
+            .is_decimal128_unparseable()
+    );
 }
 
 #[test]
@@ -125,8 +129,33 @@ fn rawdoc_to_doc() {
         assert_eq!(round_tripped_bytes.as_slice(), rawdoc.as_bytes());
     }
 
-    let vec_writer_bytes = doc.encode_to_vec().expect("encode should work");
+    let vec_writer_bytes = doc.to_vec().expect("encode should work");
     assert_eq!(vec_writer_bytes, rawdoc.into_bytes());
+}
+
+#[test]
+fn code_with_scope_invalid_utf8_lossy() {
+    // the code here holds invalid utf-8, so its lossily decoded form is longer than the
+    // bytes actually stored. the scope follows the raw code bytes, so decoding must not
+    // use the replacement-decoded length to find it.
+    let code = unsafe { String::from_utf8_unchecked(vec![0x80, 0xae]) };
+    let rawdoc = rawdoc! {
+        "c": RawJavaScriptCodeWithScope {
+            code,
+            scope: rawdoc! { "ok": true },
+        },
+    };
+
+    let lossy: Utf8Lossy<Document> = (&*rawdoc)
+        .try_into()
+        .expect("lossy conversion should succeed");
+    match lossy.0.get("c").expect("missing key") {
+        Bson::JavaScriptCodeWithScope(jsc) => {
+            assert_eq!(jsc.code, "\u{FFFD}\u{FFFD}");
+            assert!(jsc.scope.get_bool("ok").expect("scope key"));
+        }
+        other => panic!("unexpected value: {:?}", other),
+    }
 }
 
 #[test]
@@ -430,7 +459,7 @@ fn into_bson_conversion() {
         "binary": Binary { subtype: BinarySubtype::Generic, bytes: vec![1u8, 2, 3] },
         "boolean": false,
     };
-    let rawbson = RawBsonRef::Document(RawDocument::decode_from_bytes(rawdoc.as_bytes()).unwrap());
+    let rawbson = RawBsonRef::Document(RawDocument::from_bytes(rawdoc.as_bytes()).unwrap());
     let b: Bson = rawbson.try_into().expect("invalid bson");
     let doc = b.as_document().expect("not a document");
     assert_eq!(*doc.get("f64").expect("f64 not found"), Bson::Double(2.5));
@@ -479,6 +508,83 @@ fn fuzz_oom() {
     let _ = crate::deserialize_from_slice::<crate::Document>(bytes);
 }
 
+#[cfg(not(feature = "unbounded-depth"))]
+mod nesting_test {
+    use crate::{
+        Document,
+        RawArrayBuf,
+        RawDocumentBuf,
+        RawJavaScriptCodeWithScope,
+        Utf8Lossy,
+        cstr,
+    };
+
+    #[derive(Debug, Clone, Copy)]
+    enum Nesting {
+        Document,
+        Array,
+        CodeWithScope,
+    }
+
+    fn nested_bson(depth: usize, nesting: &[Nesting]) -> RawDocumentBuf {
+        let mut doc = RawDocumentBuf::new();
+
+        for level in 0..depth {
+            let mut outer = RawDocumentBuf::new();
+            match nesting[level % nesting.len()] {
+                Nesting::Document => outer.append(cstr!("d"), doc),
+                Nesting::Array => {
+                    let mut array = RawArrayBuf::new();
+                    array.push(doc);
+                    outer.append(cstr!("a"), array);
+                }
+                Nesting::CodeWithScope => outer.append(
+                    cstr!("c"),
+                    RawJavaScriptCodeWithScope {
+                        code: String::new(),
+                        scope: doc,
+                    },
+                ),
+            }
+            doc = outer;
+        }
+
+        doc
+    }
+
+    #[test]
+    fn nesting_limit() {
+        // documents, arrays, alternating documents and arrays, and code-with-scope
+        for nesting in [
+            &[Nesting::Document][..],
+            &[Nesting::Array][..],
+            &[Nesting::Document, Nesting::Array][..],
+            &[Nesting::CodeWithScope][..],
+        ] {
+            let raw = nested_bson(10_000, nesting);
+            let bytes = raw.as_bytes();
+
+            let err = Document::from_reader(bytes).unwrap_err();
+            assert!(err.is_recursion_limit(), "{nesting:?}: {err:?}");
+
+            let err = Document::try_from(raw.as_ref()).unwrap_err();
+            assert!(err.is_recursion_limit(), "{nesting:?}: {err:?}");
+
+            let err = Utf8Lossy::<Document>::try_from(raw.as_ref()).unwrap_err();
+            assert!(err.is_recursion_limit(), "{nesting:?}: {err:?}");
+
+            #[cfg(feature = "serde")]
+            {
+                let err = crate::deserialize_from_slice::<Document>(bytes).unwrap_err();
+                assert!(err.is_recursion_limit(), "{nesting:?}: {err:?}");
+
+                let err = crate::deserialize_from_slice::<Utf8Lossy<Document>>(bytes).unwrap_err();
+                assert!(err.is_recursion_limit(), "{nesting:?}: {err:?}");
+            }
+        }
+    }
+}
+
 use props::arbitrary_bson;
 use proptest::prelude::*;
 use std::convert::TryInto;
@@ -486,13 +592,13 @@ use std::convert::TryInto;
 proptest! {
     #[test]
     fn no_crashes(s: Vec<u8>) {
-        let _ = RawDocumentBuf::decode_from_bytes(s);
+        let _ = RawDocumentBuf::from_bytes(s);
     }
 
     #[test]
     fn roundtrip_bson(bson in arbitrary_bson()) {
         let doc = doc! { "bson": bson };
-        let bytes = doc.encode_to_vec();
+        let bytes = doc.to_vec();
         prop_assert!(bytes.is_ok());
         let bytes = bytes.unwrap();
         #[cfg(feature = "serde")]
@@ -500,7 +606,7 @@ proptest! {
             let raw = crate::serialize_to_vec(&doc);
             prop_assert!(raw.is_ok());
         }
-        let raw = RawDocumentBuf::decode_from_bytes(bytes);
+        let raw = RawDocumentBuf::from_bytes(bytes);
         prop_assert!(raw.is_ok());
         let raw = raw.unwrap();
         let roundtrip: Result<crate::Document> = raw.try_into();
@@ -508,4 +614,112 @@ proptest! {
         let roundtrip = roundtrip.unwrap();
         prop_assert_eq!(doc, roundtrip);
     }
+}
+
+#[test]
+#[cfg(feature = "sfp-internal")]
+fn max_cstr_parse_len() {
+    let key = cstr!("aaaaaaaa");
+    let doc = rawdoc! { key: "b" };
+
+    let mut iter = doc.iter().max_cstr_parse_len(key.len());
+    let (k, _) = iter.next().unwrap().unwrap();
+    assert_eq!(k, key);
+
+    let mut iter = doc.iter().max_cstr_parse_len(key.len() - 1);
+    let error = iter.next().unwrap().unwrap_err();
+    match error.kind {
+        ErrorKind::TooLongCStr {
+            max_parse_len,
+            bytes,
+        } => {
+            assert_eq!(max_parse_len, key.len() - 1);
+            assert_eq!(bytes.as_slice(), &key.as_str().bytes().collect::<Vec<_>>());
+        }
+        other => panic!("expected TooLongCStr, got {}", other),
+    }
+
+    let mut iter = doc.iter_elements().max_cstr_parse_len(key.len() - 5);
+    let Err(error) = iter.next().unwrap() else {
+        panic!("expected error");
+    };
+    assert!(matches!(error.kind, ErrorKind::TooLongCStr { .. }));
+
+    let b = doc
+        .get_with_max_cstr_parse_len(key.as_str(), key.len())
+        .unwrap()
+        .unwrap()
+        .as_str()
+        .unwrap();
+    assert_eq!(b, "b");
+
+    let error = doc
+        .get_with_max_cstr_parse_len(key.as_str(), key.len() - 2)
+        .unwrap_err();
+    assert!(matches!(error.kind, ErrorKind::TooLongCStr { .. }));
+
+    // ensure we don't panic on OOB if the max parse len exceeds the document's length
+    let mut iter = doc.iter().max_cstr_parse_len(doc.as_bytes().len() + 1);
+    iter.next().unwrap().unwrap();
+
+    // a long key in a nested document shouldn't impact parsing
+    let nested_doc = rawdoc! { "nested": doc, "after": "c" };
+    for result in nested_doc.iter().max_cstr_parse_len(key.len() - 1) {
+        result.unwrap();
+    }
+
+    // a too-long key earlier in the doc should cause an error
+    let longer_key = cstr!("aaaaaaaaaaaaaaaa");
+    let doc = rawdoc! { longer_key: "b", key: "c" };
+    let error = doc.get_with_max_cstr_parse_len(key, key.len()).unwrap_err();
+    assert!(matches!(error.kind, ErrorKind::TooLongCStr { .. }));
+
+    let mut bytes = rawdoc! { "array": { key: "element" } }.into_bytes();
+    // change the type id for the value from document to array
+    bytes[4] = 4;
+    let doc_with_array = RawDocumentBuf::from_bytes(bytes).unwrap();
+    let array = doc_with_array.get_array("array").unwrap();
+
+    let mut iter = array.into_iter().max_cstr_parse_len(key.len());
+    let val = iter.next().unwrap().unwrap().as_str().unwrap();
+    assert_eq!(val, "element");
+
+    let mut iter = array.into_iter().max_cstr_parse_len(key.len() - 1);
+    let error = iter.next().unwrap().unwrap_err();
+    assert!(matches!(error.kind, ErrorKind::TooLongCStr { .. }));
+
+    let pattern = cstr!("pattern");
+    let options = cstr!("abc");
+    let key = cstr!("r");
+    let regex = RawRegexRef { pattern, options };
+    let doc_with_regex = rawdoc! { key: RawBsonRef::from(regex) };
+
+    let mut iter = doc_with_regex.iter().max_cstr_parse_len(pattern.len());
+    let (key_from_doc, bson) = iter.next().unwrap().unwrap();
+    let regex_from_doc = bson.as_regex().unwrap();
+    assert_eq!(key_from_doc, key);
+    assert_eq!(regex_from_doc, regex);
+
+    let mut iter = doc_with_regex.iter().max_cstr_parse_len(pattern.len() - 1);
+    let error = iter.next().unwrap().unwrap_err();
+    match error.kind {
+        ErrorKind::TooLongCStr {
+            max_parse_len,
+            bytes,
+        } => {
+            assert_eq!(max_parse_len, pattern.len() - 1);
+            assert_eq!(bytes, pattern.as_str().bytes().collect::<Vec<_>>());
+        }
+        other => panic!("expected TooLongCStr, got {}", other),
+    }
+
+    let mut iter = doc_with_regex
+        .iter_elements()
+        .max_cstr_parse_len(pattern.len() - 1);
+    // an error occurs here rather than when accessing the value because the iterator needs to read
+    // the regex's cstrings to determine its overall length
+    let Err(error) = iter.next().unwrap() else {
+        panic!("expected error");
+    };
+    assert!(matches!(error.kind, ErrorKind::TooLongCStr { .. }));
 }

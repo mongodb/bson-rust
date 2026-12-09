@@ -10,13 +10,14 @@ use super::{
     Result as RawResult,
 };
 use crate::{
-    error::{Error, Result},
-    oid::ObjectId,
-    spec::ElementType,
     Bson,
     DateTime,
     RawArrayBuf,
     Timestamp,
+    error::{Error, Result},
+    oid::ObjectId,
+    raw::check_recursion_limit,
+    spec::ElementType,
 };
 
 /// A slice of a BSON document containing a BSON array value (akin to [`std::str`]). This can be
@@ -32,6 +33,8 @@ use crate::{
 /// original document without making any additional allocations.
 ///
 /// ```
+/// # #[cfg(feature = "serde")]
+/// # {
 /// use bson::{doc, raw::RawDocument};
 ///
 /// let doc = doc! {
@@ -39,12 +42,13 @@ use crate::{
 /// };
 /// let bytes = bson::serialize_to_vec(&doc)?;
 ///
-/// let rawdoc = RawDocument::decode_from_bytes(bytes.as_slice())?;
+/// let rawdoc = RawDocument::from_bytes(bytes.as_slice())?;
 /// let rawarray = rawdoc.get_array("x")?;
 ///
 /// for v in rawarray {
 ///     println!("{:?}", v?);
 /// }
+/// # }
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 ///
@@ -59,15 +63,15 @@ use crate::{
 /// let doc = doc! {
 ///     "x": [1, true, "two", 5.5]
 /// };
-/// let bytes = doc.encode_to_vec()?;
+/// let bytes = doc.to_vec()?;
 ///
-/// let rawdoc = RawDocument::decode_from_bytes(bytes.as_slice())?;
+/// let rawdoc = RawDocument::from_bytes(bytes.as_slice())?;
 /// let rawarray = rawdoc.get_array("x")?;
 ///
 /// assert_eq!(rawarray.get_bool(1)?, true);
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
-#[derive(PartialEq)]
+#[derive(PartialEq, Eq, Hash)]
 #[repr(transparent)]
 pub struct RawArray {
     pub(crate) doc: RawDocument,
@@ -92,16 +96,24 @@ impl RawArray {
         &self.doc
     }
 
-    /// Convert this borrowed [`RawArray`] into an owned [`RawArrayBuf`].
-    ///
-    /// This involves a traversal of the array to count the values.
-    pub fn to_raw_array_buf(&self) -> RawArrayBuf {
-        RawArrayBuf::from_raw_document_buf(self.doc.to_raw_document_buf())
-    }
-
     /// Gets a reference to the value at the given index.
     pub fn get(&self, index: usize) -> RawResult<Option<RawBsonRef<'_>>> {
         self.into_iter().nth(index).transpose()
+    }
+
+    /// Gets a reference to the value at the given index. Returns an error if a cstring is
+    /// encountered that exceeds the provided `len`.
+    #[cfg(feature = "sfp-internal")]
+    #[doc(hidden)]
+    pub fn get_with_max_cstr_parse_len(
+        &self,
+        index: usize,
+        len: usize,
+    ) -> RawResult<Option<RawBsonRef<'_>>> {
+        self.into_iter()
+            .max_cstr_parse_len(len)
+            .nth(index)
+            .transpose()
     }
 
     fn get_with<'a, T>(
@@ -220,8 +232,18 @@ impl RawArray {
     /// view onto the array but do not parse out or construct
     /// values until the `.value()` or `.try_into()` methods are
     /// called.
-    pub fn iter_elements(&self) -> RawIter {
+    pub fn iter_elements(&self) -> RawIter<'_> {
         RawIter::new(&self.doc)
+    }
+
+    pub(crate) fn try_into_parsed(&self, depth: u32) -> RawResult<Vec<Bson>> {
+        check_recursion_limit(depth)?;
+        self.into_iter()
+            .map(|result| {
+                let rawbson = result?;
+                rawbson.try_into_parsed(depth.saturating_add(1))
+            })
+            .collect()
     }
 }
 
@@ -237,12 +259,39 @@ impl TryFrom<&RawArray> for Vec<Bson> {
     type Error = RawError;
 
     fn try_from(arr: &RawArray) -> RawResult<Vec<Bson>> {
-        arr.into_iter()
-            .map(|result| {
-                let rawbson = result?;
-                Bson::try_from(rawbson)
-            })
-            .collect()
+        arr.try_into_parsed(0)
+    }
+}
+
+impl TryFrom<RawArrayBuf> for Vec<Bson> {
+    type Error = RawError;
+
+    fn try_from(arr: RawArrayBuf) -> RawResult<Self> {
+        arr.as_ref().try_into()
+    }
+}
+
+impl TryFrom<&RawArray> for Bson {
+    type Error = RawError;
+
+    fn try_from(value: &RawArray) -> RawResult<Self> {
+        value.try_into().map(Bson::Array)
+    }
+}
+
+impl TryFrom<RawArrayBuf> for Bson {
+    type Error = RawError;
+
+    fn try_from(value: RawArrayBuf) -> RawResult<Self> {
+        value.as_ref().try_into()
+    }
+}
+
+impl TryFrom<&RawArrayBuf> for Bson {
+    type Error = RawError;
+
+    fn try_from(value: &RawArrayBuf) -> RawResult<Self> {
+        value.as_ref().try_into()
     }
 }
 
@@ -250,7 +299,7 @@ impl ToOwned for RawArray {
     type Owned = RawArrayBuf;
 
     fn to_owned(&self) -> Self::Owned {
-        self.to_raw_array_buf()
+        RawArrayBuf::from_raw_document_buf(self.doc.to_owned())
     }
 }
 
@@ -274,6 +323,17 @@ impl<'a> IntoIterator for &'a RawArray {
 /// An iterator over borrowed raw BSON array values.
 pub struct RawArrayIter<'a> {
     inner: RawIter<'a>,
+}
+
+impl<'a> RawArrayIter<'a> {
+    /// The maximum number of bytes the iterator should parse when searching for the null-terminator
+    /// for a cstring.
+    #[cfg(feature = "sfp-internal")]
+    #[doc(hidden)]
+    pub fn max_cstr_parse_len(mut self, len: impl Into<Option<usize>>) -> Self {
+        self.inner = self.inner.max_cstr_parse_len(len);
+        self
+    }
 }
 
 impl<'a> Iterator for RawArrayIter<'a> {

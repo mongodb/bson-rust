@@ -5,13 +5,14 @@ use std::{
 };
 
 use crate::{
-    raw::{CStr, MIN_BSON_DOCUMENT_SIZE},
     Document,
+    raw::{CStr, doc_writer::DocWriter},
 };
 
-use super::{bson::RawBson, iter::Iter, RawBsonRef, RawDocument, RawIter, Result};
+use super::{RawBsonRef, RawDocument, RawIter, Result, bson::RawBson, iter::Iter};
 
-mod raw_writer;
+#[cfg(feature = "facet-unstable")]
+use crate::facet::opaque;
 
 /// An owned BSON document (akin to [`std::path::PathBuf`]), backed by a buffer of raw BSON bytes.
 /// This can be created from a `Vec<u8>` or a [`crate::Document`].
@@ -27,7 +28,7 @@ mod raw_writer;
 /// # use bson::error::Error;
 /// use bson::raw::RawDocumentBuf;
 ///
-/// let doc = RawDocumentBuf::decode_from_bytes(b"\x13\x00\x00\x00\x02hi\x00\x06\x00\x00\x00y'all\x00\x00".to_vec())?;
+/// let doc = RawDocumentBuf::from_bytes(b"\x13\x00\x00\x00\x02hi\x00\x06\x00\x00\x00y'all\x00\x00".to_vec())?;
 /// let mut iter = doc.iter();
 /// let (key, value) = iter.next().unwrap()?;
 /// assert_eq!(key, "hi");
@@ -45,11 +46,12 @@ mod raw_writer;
 /// ```
 /// use bson::raw::RawDocumentBuf;
 ///
-/// let doc = RawDocumentBuf::decode_from_bytes(b"\x13\x00\x00\x00\x02hi\x00\x06\x00\x00\x00y'all\x00\x00".to_vec())?;
+/// let doc = RawDocumentBuf::from_bytes(b"\x13\x00\x00\x00\x02hi\x00\x06\x00\x00\x00y'all\x00\x00".to_vec())?;
 /// assert_eq!(doc.get_str("hi")?, "y'all");
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "facet-unstable", derive(facet::Facet), facet(opaque = opaque::RawDocumentBufAdapter))]
 pub struct RawDocumentBuf {
     data: Vec<u8>,
 }
@@ -58,8 +60,7 @@ impl RawDocumentBuf {
     /// Creates a new, empty [`RawDocumentBuf`].
     pub fn new() -> Self {
         let mut data = Vec::new();
-        data.extend(MIN_BSON_DOCUMENT_SIZE.to_le_bytes());
-        data.push(0);
+        DocWriter::open(&mut data);
         Self { data }
     }
 
@@ -77,49 +78,43 @@ impl RawDocumentBuf {
     ///
     /// ```
     /// # use bson::raw::RawDocumentBuf;
-    /// let doc = RawDocumentBuf::decode_from_bytes(b"\x05\0\0\0\0".to_vec())?;
+    /// let doc = RawDocumentBuf::from_bytes(b"\x05\0\0\0\0".to_vec())?;
     /// # Ok::<(), bson::error::Error>(())
     /// ```
-    pub fn decode_from_bytes(data: Vec<u8>) -> Result<Self> {
-        let _ = RawDocument::decode_from_bytes(data.as_slice())?;
+    pub fn from_bytes(data: Vec<u8>) -> Result<Self> {
+        let _ = RawDocument::from_bytes(data.as_slice())?;
         Ok(Self { data })
     }
 
-    pub fn decode_from_reader<R: std::io::Read>(reader: R) -> Result<Self> {
-        let buf = crate::raw::reader_to_vec(reader)?;
-        Self::decode_from_bytes(buf)
-    }
-
-    /// Create a [`RawDocumentBuf`] from a [`Document`].
+    /// Constructs a new [`RawDocumentBuf`], validating _only_ the
+    /// following invariants:
+    ///   * `data` is at least five bytes long (the minimum for a valid BSON document)
+    ///   * the initial four bytes of `data` accurately represent the length of the bytes as
+    ///     required by the BSON spec.
+    ///   * the last byte of `data` is a 0
+    ///
+    /// Note that the internal structure of the bytes representing the
+    /// BSON elements is _not_ validated at all by this method. If the
+    /// bytes do not conform to the BSON spec, then method calls on
+    /// the RawDocument will return Errors where appropriate.
     ///
     /// ```
-    /// use bson::{doc, oid::ObjectId, raw::RawDocumentBuf};
-    ///
-    /// let document = doc! {
-    ///     "_id": ObjectId::new(),
-    ///     "name": "Herman Melville",
-    ///     "title": "Moby-Dick",
-    /// };
-    /// let doc = RawDocumentBuf::from_document(&document)?;
+    /// # use bson::raw::RawDocumentBuf;
+    /// let doc = RawDocumentBuf::from_reader(b"\x05\0\0\0\0".as_slice())?;
     /// # Ok::<(), bson::error::Error>(())
     /// ```
-    pub fn from_document(doc: impl Borrow<Document>) -> Result<Self> {
-        let mut out = RawDocumentBuf::new();
-        for (k, v) in doc.borrow() {
-            let k: &CStr = k.as_str().try_into()?;
-            let val: RawBson = v.clone().try_into()?;
-            out.append(k, val);
-        }
-        Ok(out)
+    pub fn from_reader<R: std::io::Read>(reader: R) -> Result<Self> {
+        let buf = crate::raw::reader_to_vec(reader)?;
+        Self::from_bytes(buf)
     }
 
     /// Gets an iterator over the elements in the [`RawDocumentBuf`], which yields
-    /// `Result<(&str, RawBson<'_>)>`.
+    /// `Result<(&CStr, RawBson<'_>)>`.
     ///
     /// ```
     /// use bson::{doc, raw::RawDocumentBuf};
     ///
-    /// let doc = RawDocumentBuf::from_document(&doc! { "ferris": true })?;
+    /// let doc = RawDocumentBuf::try_from(&doc! { "ferris": true })?;
     ///
     /// for element in doc.iter() {
     ///     let (key, value) = element?;
@@ -163,7 +158,7 @@ impl RawDocumentBuf {
     /// ```
     /// use bson::{doc, raw::RawDocumentBuf};
     ///
-    /// let doc = RawDocumentBuf::from_document(&doc!{})?;
+    /// let doc = RawDocumentBuf::try_from(&doc!{})?;
     /// assert_eq!(doc.into_bytes(), b"\x05\x00\x00\x00\x00".to_vec());
     /// # Ok::<(), bson::error::Error>(())
     /// ```
@@ -174,8 +169,8 @@ impl RawDocumentBuf {
     /// Append a key value pair to the end of the document without checking to see if
     /// the key already exists.
     ///
-    /// It is a user error to append the same key more than once to the same document, and it may
-    /// result in errors when communicating with MongoDB.
+    /// BSON with duplicate keys is permitted by the BSON specification, but it may result in errors
+    /// when communicating with MongoDB.
     ///
     /// Keys can be a [`&CStr`](crate::raw::CStr) or [`CString`](crate::raw::CString).
     ///
@@ -183,7 +178,7 @@ impl RawDocumentBuf {
     /// the documentation for [BindRawBsonRef] for more details.
     /// ```
     /// # use bson::error::Error;
-    /// use bson::{doc, raw::{cstr, RawBsonRef, RawDocumentBuf}};
+    /// use bson::{Document, doc, raw::{cstr, RawBsonRef, RawDocumentBuf}};
     ///
     /// let mut doc = RawDocumentBuf::new();
     /// // `&str` and `i32` both convert to `RawBsonRef`
@@ -202,12 +197,17 @@ impl RawDocumentBuf {
     ///     "an owned document": { "a key": true },
     /// };
     ///
-    /// assert_eq!(doc.to_document()?, expected);
+    /// assert_eq!(Document::try_from(doc)?, expected);
     /// # Ok::<(), Error>(())
     /// ```
     pub fn append(&mut self, key: impl AsRef<CStr>, value: impl BindRawBsonRef) {
+        self.data.pop();
         let key = key.as_ref();
-        value.bind(|value_ref| raw_writer::RawWriter::new(&mut self.data).append(key, value_ref));
+        value.bind(|value_ref| {
+            let mut writer = DocWriter::resume(&mut self.data, 0);
+            writer.append_key(value_ref.element_type(), key);
+            value_ref.append_to(writer.buffer());
+        });
     }
 
     /// Append all of the elements of `other` to the end of this document, without checking to see
@@ -297,7 +297,9 @@ impl TryFrom<&Document> for RawDocumentBuf {
     type Error = crate::error::Error;
 
     fn try_from(doc: &Document) -> std::result::Result<Self, Self::Error> {
-        RawDocumentBuf::from_document(doc)
+        let mut out = vec![];
+        doc.append_to(&mut out)?;
+        RawDocumentBuf::from_bytes(out)
     }
 }
 
@@ -305,13 +307,7 @@ impl TryFrom<Document> for RawDocumentBuf {
     type Error = crate::error::Error;
 
     fn try_from(doc: Document) -> std::result::Result<Self, Self::Error> {
-        let mut out = RawDocumentBuf::new();
-        for (k, v) in doc {
-            let k: &CStr = k.as_str().try_into()?;
-            let val: RawBson = v.try_into()?;
-            out.append(k, val);
-        }
-        Ok(out)
+        RawDocumentBuf::try_from(&doc)
     }
 }
 
@@ -358,6 +354,7 @@ impl Borrow<RawDocument> for RawDocumentBuf {
 ///   type Target = BindValue<Self>;
 /// }
 /// ```
+#[allow(missing_docs)]
 pub trait BindRawBsonRef: Sized {
     type Target: BindHelper<Target = Self>;
 

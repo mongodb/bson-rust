@@ -1,20 +1,22 @@
 //! An API for interacting with raw BSON bytes.
 //!
-//! This module provides two document types, [`RawDocumentBuf`] and [`RawDocument`] (akin to
-//! [`std::string::String`] and [`str`]), for working with raw BSON documents. These types differ
-//! from the regular [`crate::Document`] type in that their storage is BSON bytes rather than a
-//! hash-map like Rust type. In certain circumstances, these types can be leveraged for increased
+//! This module provides two document types, [`RawDocumentBuf`] and [`&RawDocument`](RawDocument)
+//! (an owned buffer and a reference respectively, akin to [`String`] and [`&str`](str)), for
+//! working with raw BSON documents. These types differ from the regular
+//! [`Document`](crate::Document) type in that their storage is BSON bytes rather than a hash-map
+//! like Rust type. In certain circumstances, these types can be leveraged for increased
 //! performance.
 //!
 //! This module also provides a [`RawBson`] type for modeling any borrowed BSON element and a
 //! [`RawArray`] type for modeling a borrowed slice of a document containing a BSON array element.
 //!
 //! A [`RawDocumentBuf`] can be created from a `Vec<u8>` containing raw BSON data. A
-//! [`RawDocument`] can be created from anything that can be borrowed as a `&[u8]`. Both types
-//! can access elements via methods similar to those available on the [`crate::Document`] type.
-//! Note that [`RawDocument::get`] (which [`RawDocument`] calls through to via its
-//! [`Deref`](std::ops::Deref) implementation) returns a [`Result`], since the bytes contained in
-//! the document are not fully validated until trying to access the contained data.
+//! [`&RawDocument`](RawDocument) can be created from anything that can be borrowed as a `&[u8]`.
+//! Both types can access elements via methods similar to those available on the
+//! [`Document`](crate::Document) type. Note that [`RawDocument::get`] (which [`RawDocumentBuf`]
+//! calls through to via its [`Deref`](std::ops::Deref) implementation) returns a [`Result`], since
+//! the bytes contained in the document are not fully validated until trying to access the contained
+//! data.
 //!
 //! ```rust
 //! use bson::raw::{
@@ -23,7 +25,7 @@
 //! };
 //!
 //! // See http://bsonspec.org/spec.html for details on the binary encoding of BSON.
-//! let doc = RawDocumentBuf::decode_from_bytes(b"\x13\x00\x00\x00\x02hi\x00\x06\x00\x00\x00y'all\x00\x00".to_vec())?;
+//! let doc = RawDocumentBuf::from_bytes(b"\x13\x00\x00\x00\x02hi\x00\x06\x00\x00\x00y'all\x00\x00".to_vec())?;
 //! let elem = doc.get("hi")?.unwrap();
 //!
 //! assert_eq!(
@@ -33,11 +35,12 @@
 //! # Ok::<(), bson::error::Error>(())
 //! ```
 //!
-//! ### [`crate::Document`] interop
+//! ### [`Document`](crate::Document) interop
 //!
-//! A [`RawDocument`] can be created from a [`crate::Document`]. Internally, this
-//! serializes the [`crate::Document`] to a `Vec<u8>`, and then includes those bytes in the
-//! [`RawDocument`].
+//! A [`RawDocumentBuf`] can be created from a [`Document`](crate::Document) via its [`TryFrom`]
+//! impl. This encodes the `Document` as a byte buffer, and then returns those bytes as a
+//! `RawDocumentBuf`; this will fail if the `Document` contains values not allowed in encoded BSON
+//! (such as embedded nul bytes in string keys).
 //!
 //! ```rust
 //! use bson::{
@@ -51,7 +54,7 @@
 //!    }
 //! };
 //!
-//! let raw = RawDocumentBuf::from_document(&document)?;
+//! let raw = RawDocumentBuf::try_from(&document)?;
 //! let value = raw
 //!     .get_document("goodbye")?
 //!     .get_str("cruel")?;
@@ -62,6 +65,13 @@
 //! );
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
+//!
+//! Conversion in the other direction, from [`&RawDocument`](RawDocument) to
+//! [`Document`](crate::Document), can also be done via [`TryFrom`].  This will fail if the byte
+//! buffer in the `&RawDocument` contains invalid BSON.
+//!
+//! [`RawBson`] and [`RawArrayBuf`] can similary be constructed from their equivalent base crate
+//! types, and their corresponding reference types can be converted to the base crate types.
 //!
 //! ### Reference type ([`RawDocument`])
 //!
@@ -76,7 +86,7 @@
 //! use bson::raw::RawDocument;
 //!
 //! let bytes = b"\x13\x00\x00\x00\x02hi\x00\x06\x00\x00\x00y'all\x00\x00";
-//! assert_eq!(RawDocument::decode_from_bytes(bytes)?.get_str("hi")?, "y'all");
+//! assert_eq!(RawDocument::from_bytes(bytes)?.get_str("hi")?, "y'all");
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
@@ -101,7 +111,7 @@
 //!     "year": "2021",
 //! };
 //!
-//! let doc = RawDocumentBuf::from_document(&original_doc)?;
+//! let doc = RawDocumentBuf::try_from(&original_doc)?;
 //! let mut doc_iter = doc.iter();
 //!
 //! let (key, value): (&CStr, RawBsonRef) = doc_iter.next().unwrap()?;
@@ -119,6 +129,7 @@ mod array_buf;
 mod bson;
 mod bson_ref;
 mod cstr;
+pub(crate) mod doc_writer;
 mod document;
 mod document_buf;
 mod iter;
@@ -126,6 +137,7 @@ mod iter;
 pub(crate) mod serde;
 #[cfg(test)]
 mod test;
+pub(crate) mod value;
 
 use std::{
     convert::{TryFrom, TryInto},
@@ -145,17 +157,16 @@ pub use self::{
         RawJavaScriptCodeWithScopeRef,
         RawRegexRef,
     },
-    cstr::{assert_valid_cstr, cstr, validate_cstr, CStr, CString, IsValidCStr},
+    cstr::{CStr, CString, IsValidCStr, assert_valid_cstr, cstr, validate_cstr},
     document::RawDocument,
     document_buf::{BindRawBsonRef, BindValue, RawDocumentBuf},
-    iter::{RawElement, RawIter},
+    iter::{Iter, RawElement, RawIter},
 };
 
 pub(crate) const MIN_BSON_STRING_SIZE: i32 = 4 + 1; // 4 bytes for length, one byte for null terminator
 pub(crate) const MIN_BSON_DOCUMENT_SIZE: i32 = 4 + 1; // 4 bytes for length, one byte for null terminator
 pub(crate) const MIN_CODE_WITH_SCOPE_SIZE: i32 = 4 + MIN_BSON_STRING_SIZE + MIN_BSON_DOCUMENT_SIZE;
 
-#[cfg(feature = "serde")]
 pub(crate) use self::iter::{Utf8LossyBson, Utf8LossyJavaScriptCodeWithScope};
 
 /// Special newtype name indicating that the type being (de)serialized is a raw BSON document.
@@ -169,6 +180,15 @@ pub(crate) const RAW_ARRAY_NEWTYPE: &str = "$__private__bson_RawArray";
 /// Special newtype name indicating that the type being (de)serialized is a raw BSON value.
 #[cfg(feature = "serde")]
 pub(crate) const RAW_BSON_NEWTYPE: &str = "$__private__bson_RawBson";
+
+const MAX_RECURSION: u32 = 200;
+
+pub(crate) fn check_recursion_limit(depth: u32) -> Result<()> {
+    if !cfg!(feature = "unbounded-depth") && depth > MAX_RECURSION {
+        return Result::Err(Error::recursion_limit());
+    }
+    Ok(())
+}
 
 /// Given a u8 slice, return an i32 calculated from the first four bytes in
 /// little endian order.
@@ -187,7 +207,7 @@ fn f64_from_slice(val: &[u8]) -> Result<f64> {
 
 /// Given a u8 slice, return an i32 calculated from the first four bytes in
 /// little endian order.
-fn i32_from_slice(val: &[u8]) -> Result<i32> {
+pub(crate) fn i32_from_slice(val: &[u8]) -> Result<i32> {
     let arr: [u8; 4] = val
         .get(0..4)
         .and_then(|s| s.try_into().ok())
@@ -282,7 +302,7 @@ fn read_lenencode_bytes(buf: &[u8]) -> Result<&[u8]> {
     Ok(&buf[4..(end - 1)])
 }
 
-fn read_lenencode(buf: &[u8]) -> Result<&str> {
+pub(crate) fn read_lenencode(buf: &[u8]) -> Result<&str> {
     try_to_str(read_lenencode_bytes(buf)?)
 }
 
@@ -319,4 +339,43 @@ pub(crate) fn write_string(buf: &mut Vec<u8>, s: &str) {
     buf.extend(&(s.len() as i32 + 1).to_le_bytes());
     buf.extend(s.as_bytes());
     buf.push(0);
+}
+
+pub(crate) fn cstring_bytes(buf: &[u8]) -> Result<&[u8]> {
+    let mut splits = buf.splitn(2, |x| *x == 0);
+    let value = splits
+        .next()
+        .ok_or_else(|| Error::malformed_bytes("no value"))?;
+    if splits.next().is_some() {
+        Ok(value)
+    } else {
+        Err(Error::malformed_bytes("expected null terminator"))
+    }
+}
+
+pub(crate) fn read_cstring(buf: &[u8]) -> Result<&CStr> {
+    read_cstring_with_max_len(buf, None)
+}
+
+/// Reads a cstring from the start of `buf`, returning an error if no null terminator is found
+/// within the first `max_parse_len + 1` bytes.
+pub(crate) fn read_cstring_with_max_len(buf: &[u8], max_parse_len: Option<usize>) -> Result<&CStr> {
+    let end = max_parse_len
+        .map(|len| std::cmp::min(len.saturating_add(1), buf.len()))
+        .unwrap_or(buf.len());
+    let buf = &buf[..end];
+
+    let Some(index) = buf.iter().position(|b| *b == 0) else {
+        #[cfg(feature = "sfp-internal")]
+        if let Some(max_parse_len) = max_parse_len {
+            return Err(crate::error::ErrorKind::TooLongCStr {
+                max_parse_len,
+                bytes: buf.to_vec(),
+            }
+            .into());
+        }
+        return Err(Error::malformed_bytes("expected null terminator"));
+    };
+    let s = try_to_str(&buf[..index])?;
+    s.try_into()
 }

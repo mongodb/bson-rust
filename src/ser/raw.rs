@@ -2,28 +2,31 @@ mod document_serializer;
 mod value_serializer;
 
 use serde::{
-    ser::{Error as SerdeError, SerializeMap, SerializeStruct},
     Serialize,
+    ser::{Error as SerdeError, SerializeMap, SerializeStruct},
 };
 
 use self::value_serializer::{ValueSerializer, ValueType};
 
 use crate::{
+    RawArray,
+    RawBinaryRef,
+    RawBsonRef,
+    RawDocument,
     raw::{CStr, RAW_ARRAY_NEWTYPE, RAW_DOCUMENT_NEWTYPE},
     ser::{Error, Result},
     serde_helpers::HUMAN_READABLE_NEWTYPE,
     spec::{BinarySubtype, ElementType},
     uuid::UUID_NEWTYPE_NAME,
-    RawArray,
-    RawBinaryRef,
-    RawBsonRef,
-    RawDocument,
 };
 use document_serializer::DocumentSerializer;
 
 /// Serializer used to convert a type `T` into raw BSON bytes.
-pub(crate) struct Serializer {
-    bytes: Vec<u8>,
+pub struct RawSerializer<'a> {
+    bytes: &'a mut Vec<u8>,
+
+    /// The index into `bytes` where the current serialization started.
+    start_index: usize,
 
     /// The index into `bytes` where the current element type will need to be stored.
     /// This needs to be set retroactively because in BSON, the element type comes before the key,
@@ -58,19 +61,17 @@ impl SerializerHint {
     }
 }
 
-impl Serializer {
-    pub(crate) fn new() -> Self {
+impl<'a> RawSerializer<'a> {
+    /// Constructs a new `RawSerializer` with the provided byte buffer.
+    pub fn new(bytes: &'a mut Vec<u8>) -> Self {
+        let start_index = bytes.len();
         Self {
-            bytes: Vec::new(),
-            type_index: 0,
+            bytes,
+            start_index,
+            type_index: start_index,
             hint: SerializerHint::None,
             human_readable: false,
         }
-    }
-
-    /// Convert this serializer into the vec of the serialized bytes.
-    pub(crate) fn into_vec(self) -> Vec<u8> {
-        self.bytes
     }
 
     /// Reserve a spot for the element type to be set retroactively via `update_element_type`.
@@ -83,7 +84,7 @@ impl Serializer {
     /// Retroactively set the element type of the most recently serialized element.
     #[inline]
     fn update_element_type(&mut self, t: ElementType) -> Result<()> {
-        if self.type_index == 0 {
+        if self.type_index == self.start_index {
             if matches!(t, ElementType::EmbeddedDocument) {
                 // don't need to set the element type for the top level document
                 return Ok(());
@@ -99,31 +100,35 @@ impl Serializer {
         Ok(())
     }
 
-    /// Replace an i32 value at the given index with the given value.
+    /// Write the number of bytes from the given index to the end of the buffer as an i32 length
+    /// prefix at that index, returning an error if it does not fit.
     #[inline]
-    fn replace_i32(&mut self, at: usize, with: i32) {
+    fn write_length_at(&mut self, at: usize) -> Result<()> {
+        let length = i32::try_from(self.bytes.len() - at)
+            .map_err(|_| Error::serialization("value exceeds maximum BSON length"))?;
         let portion = &mut self.bytes[at..at + 4];
-        portion.copy_from_slice(&with.to_le_bytes());
+        portion.copy_from_slice(&length.to_le_bytes());
+        Ok(())
     }
 
     fn serialize_raw(&mut self, v: RawBsonRef) -> Result<()> {
         self.update_element_type(v.element_type())?;
-        v.append_to(&mut self.bytes);
+        v.append_to(self.bytes);
         Ok(())
     }
 }
 
-impl<'a> serde::Serializer for &'a mut Serializer {
+impl<'a, 'b> serde::Serializer for &'a mut RawSerializer<'b> {
     type Ok = ();
     type Error = Error;
 
-    type SerializeSeq = DocumentSerializer<'a>;
-    type SerializeTuple = DocumentSerializer<'a>;
-    type SerializeTupleStruct = DocumentSerializer<'a>;
-    type SerializeTupleVariant = VariantSerializer<'a>;
-    type SerializeMap = DocumentSerializer<'a>;
-    type SerializeStruct = StructSerializer<'a>;
-    type SerializeStructVariant = VariantSerializer<'a>;
+    type SerializeSeq = DocumentSerializer<'a, 'b>;
+    type SerializeTuple = DocumentSerializer<'a, 'b>;
+    type SerializeTupleStruct = DocumentSerializer<'a, 'b>;
+    type SerializeTupleVariant = VariantSerializer<'a, 'b>;
+    type SerializeMap = DocumentSerializer<'a, 'b>;
+    type SerializeStruct = StructSerializer<'a, 'b>;
+    type SerializeStructVariant = VariantSerializer<'a, 'b>;
 
     fn is_human_readable(&self) -> bool {
         self.human_readable
@@ -385,15 +390,15 @@ impl<'a> serde::Serializer for &'a mut Serializer {
     }
 }
 
-pub(crate) enum StructSerializer<'a> {
+pub enum StructSerializer<'a, 'b> {
     /// Serialize a BSON value currently represented in serde as a struct (e.g. ObjectId)
-    Value(ValueSerializer<'a>),
+    Value(ValueSerializer<'a, 'b>),
 
     /// Serialize the struct as a document.
-    Document(DocumentSerializer<'a>),
+    Document(DocumentSerializer<'a, 'b>),
 }
 
-impl SerializeStruct for StructSerializer<'_> {
+impl SerializeStruct for StructSerializer<'_, '_> {
     type Ok = ();
     type Error = Error;
 
@@ -403,7 +408,7 @@ impl SerializeStruct for StructSerializer<'_> {
         T: Serialize + ?Sized,
     {
         match self {
-            StructSerializer::Value(ref mut v) => (&mut *v).serialize_field(key, value),
+            StructSerializer::Value(v) => (&mut *v).serialize_field(key, value),
             StructSerializer::Document(d) => d.serialize_field(key, value),
         }
     }
@@ -424,8 +429,8 @@ enum VariantInnerType {
 
 /// Serializer used for enum variants, including both tuple (e.g. Foo::Bar(1, 2, 3)) and
 /// struct (e.g. Foo::Bar { a: 1 }).
-pub(crate) struct VariantSerializer<'a> {
-    root_serializer: &'a mut Serializer,
+pub struct VariantSerializer<'a, 'b> {
+    root_serializer: &'a mut RawSerializer<'b>,
 
     /// Variants are serialized as documents of the form `{ <variant name>: <document or array> }`,
     /// and `doc_start` indicates the index at which the outer document begins.
@@ -438,22 +443,26 @@ pub(crate) struct VariantSerializer<'a> {
     num_elements_serialized: usize,
 }
 
-impl<'a> VariantSerializer<'a> {
-    fn start(rs: &'a mut Serializer, variant: &'static CStr, inner_type: VariantInnerType) -> Self {
+impl<'a, 'b> VariantSerializer<'a, 'b> {
+    fn start(
+        rs: &'a mut RawSerializer<'b>,
+        variant: &'static CStr,
+        inner_type: VariantInnerType,
+    ) -> Self {
         let doc_start = rs.bytes.len();
         // write placeholder length for document, will be updated at end
         static ZERO: RawBsonRef = RawBsonRef::Int32(0);
-        ZERO.append_to(&mut rs.bytes);
+        ZERO.append_to(rs.bytes);
 
         let inner = match inner_type {
             VariantInnerType::Struct => ElementType::EmbeddedDocument,
             VariantInnerType::Tuple => ElementType::Array,
         };
         rs.bytes.push(inner as u8);
-        variant.append_to(&mut rs.bytes);
+        variant.append_to(rs.bytes);
         let inner_start = rs.bytes.len();
         // write placeholder length for inner, will be updated at end
-        ZERO.append_to(&mut rs.bytes);
+        ZERO.append_to(rs.bytes);
 
         Self {
             root_serializer: rs,
@@ -469,7 +478,7 @@ impl<'a> VariantSerializer<'a> {
         T: Serialize + ?Sized,
     {
         self.root_serializer.reserve_element_type();
-        CStr::from_str(k)?.append_to(&mut self.root_serializer.bytes);
+        CStr::from_str(k)?.append_to(self.root_serializer.bytes);
         v.serialize(&mut *self.root_serializer)?;
 
         self.num_elements_serialized += 1;
@@ -480,19 +489,16 @@ impl<'a> VariantSerializer<'a> {
     fn end_both(self) -> Result<()> {
         // null byte for the inner
         self.root_serializer.bytes.push(0);
-        let arr_length = (self.root_serializer.bytes.len() - self.inner_start) as i32;
-        self.root_serializer
-            .replace_i32(self.inner_start, arr_length);
+        self.root_serializer.write_length_at(self.inner_start)?;
 
         // null byte for document
         self.root_serializer.bytes.push(0);
-        let doc_length = (self.root_serializer.bytes.len() - self.doc_start) as i32;
-        self.root_serializer.replace_i32(self.doc_start, doc_length);
+        self.root_serializer.write_length_at(self.doc_start)?;
         Ok(())
     }
 }
 
-impl serde::ser::SerializeTupleVariant for VariantSerializer<'_> {
+impl serde::ser::SerializeTupleVariant for VariantSerializer<'_, '_> {
     type Ok = ();
 
     type Error = Error;
@@ -511,7 +517,7 @@ impl serde::ser::SerializeTupleVariant for VariantSerializer<'_> {
     }
 }
 
-impl serde::ser::SerializeStructVariant for VariantSerializer<'_> {
+impl serde::ser::SerializeStructVariant for VariantSerializer<'_, '_> {
     type Ok = ();
 
     type Error = Error;

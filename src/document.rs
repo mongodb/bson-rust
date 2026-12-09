@@ -12,16 +12,17 @@ use ahash::RandomState;
 use indexmap::IndexMap;
 
 use crate::{
+    Binary,
+    Decimal128,
     bson::{Array, Bson, Timestamp},
     error::{Error, Result},
     oid::ObjectId,
     spec::{BinarySubtype, ElementType},
-    Binary,
-    Decimal128,
 };
 
 /// A BSON document represented as an associative HashMap with insertion ordering.
 #[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "facet-unstable", derive(facet::Facet), facet(opaque = crate::facet::opaque::DocumentAdapter))]
 pub struct Document {
     inner: IndexMap<String, Bson, RandomState>,
 }
@@ -69,7 +70,7 @@ impl Display for Document {
                     fmt.write_str(",\n")?;
                 }
                 match v {
-                    Bson::Document(ref doc) => {
+                    Bson::Document(doc) => {
                         let new_indent = indent + 2;
                         write!(fmt, "{indent_str}\"{}\": {doc:#new_indent$}", k)?;
                     }
@@ -218,12 +219,12 @@ impl Document {
     }
 
     /// Returns an iterator over the contents of the document.
-    pub fn iter(&self) -> Iter {
+    pub fn iter(&self) -> Iter<'_> {
         self.into_iter()
     }
 
     /// Returns an iterator over mutable references to the contents of the document.
-    pub fn iter_mut(&mut self) -> IterMut {
+    pub fn iter_mut(&mut self) -> IterMut<'_> {
         IterMut {
             inner: self.inner.iter_mut(),
         }
@@ -629,14 +630,14 @@ impl Document {
     }
 
     /// Returns an iterator over the keys in the document.
-    pub fn keys(&self) -> Keys {
+    pub fn keys(&self) -> Keys<'_> {
         Keys {
             inner: self.inner.keys(),
         }
     }
 
     /// Returns an iterator over the values in the document.
-    pub fn values(&self) -> Values {
+    pub fn values(&self) -> Values<'_> {
         Values {
             inner: self.inner.values(),
         }
@@ -666,7 +667,7 @@ impl Document {
     }
 
     /// Returns an [`Entry`] for the given key.
-    pub fn entry(&mut self, k: impl Into<String>) -> Entry {
+    pub fn entry(&mut self, k: impl Into<String>) -> Entry<'_> {
         match self.inner.entry(k.into()) {
             indexmap::map::Entry::Occupied(o) => Entry::Occupied(OccupiedEntry { inner: o }),
             indexmap::map::Entry::Vacant(v) => Entry::Vacant(VacantEntry { inner: v }),
@@ -674,8 +675,8 @@ impl Document {
     }
 
     /// Attempt to encode the [`Document`] into a byte [`Vec`].
-    pub fn encode_to_vec(&self) -> Result<Vec<u8>> {
-        Ok(crate::RawDocumentBuf::from_document(self)?.into_bytes())
+    pub fn to_vec(&self) -> Result<Vec<u8>> {
+        Ok(crate::RawDocumentBuf::try_from(self)?.into_bytes())
     }
 
     /// Attempts to encode the [`Document`] into a byte stream.
@@ -690,12 +691,12 @@ impl Document {
     ///
     /// let mut v: Vec<u8> = Vec::new();
     /// let doc = doc! { "x" : 1 };
-    /// doc.encode_to_writer(&mut v)?;
+    /// doc.to_writer(&mut v)?;
     /// # Ok(())
     /// # }
     /// ```
-    pub fn encode_to_writer<W: Write>(&self, mut writer: W) -> crate::error::Result<()> {
-        let buf = crate::RawDocumentBuf::from_document(self)?;
+    pub fn to_writer<W: Write>(&self, mut writer: W) -> crate::error::Result<()> {
+        let buf = crate::RawDocumentBuf::try_from(self)?;
         writer.write_all(buf.as_bytes())?;
         Ok(())
     }
@@ -714,23 +715,32 @@ impl Document {
     ///
     /// let mut v: Vec<u8> = Vec::new();
     /// let doc = doc! { "x" : 1 };
-    /// doc.encode_to_writer(&mut v)?;
+    /// doc.to_writer(&mut v)?;
     ///
     /// // read from mutable reference
     /// let mut reader = Cursor::new(v.clone());
-    /// let doc1 = Document::decode_from_reader(&mut reader)?;
+    /// let doc1 = Document::from_reader(&mut reader)?;
     ///
     /// // read from owned value
-    /// let doc2 = Document::decode_from_reader(Cursor::new(v))?;
+    /// let doc2 = Document::from_reader(Cursor::new(v))?;
     ///
     /// assert_eq!(doc, doc1);
     /// assert_eq!(doc, doc2);
     /// # Ok(())
     /// # }
     /// ```
-    pub fn decode_from_reader<R: Read>(reader: R) -> crate::error::Result<Document> {
-        let raw = crate::raw::RawDocumentBuf::decode_from_reader(reader)?;
+    pub fn from_reader<R: Read>(reader: R) -> crate::error::Result<Document> {
+        let raw = crate::raw::RawDocumentBuf::from_reader(reader)?;
         raw.try_into()
+    }
+
+    pub(crate) fn append_to(&self, buf: &mut Vec<u8>) -> crate::error::Result<()> {
+        let mut writer = crate::raw::doc_writer::DocWriter::open(buf);
+        for (k, v) in self {
+            writer.append_key(v.element_type(), k.as_str().try_into()?);
+            v.append_to(writer.buffer())?;
+        }
+        Ok(())
     }
 }
 

@@ -4,21 +4,23 @@ use std::{
 };
 
 use crate::{
-    error::{Error, Result},
-    raw::CStr,
     Bson,
     DateTime,
+    Document,
     JavaScriptCodeWithScope,
     RawBson,
     RawJavaScriptCodeWithScope,
     Timestamp,
+    Utf8Lossy,
+    error::{Error, Result},
+    oid::ObjectId,
+    raw::{CStr, check_recursion_limit},
+    spec::ElementType,
 };
 
 use super::{
-    i32_from_slice,
-    iter::Iter,
-    try_to_str,
     Error as RawError,
+    MIN_BSON_DOCUMENT_SIZE,
     RawArray,
     RawBinaryRef,
     RawBsonRef,
@@ -26,9 +28,9 @@ use super::{
     RawIter,
     RawRegexRef,
     Result as RawResult,
-    MIN_BSON_DOCUMENT_SIZE,
+    i32_from_slice,
+    iter::Iter,
 };
-use crate::{oid::ObjectId, spec::ElementType, Document};
 
 /// A slice of a BSON document (akin to [`std::str`]). This can be created from a
 /// [`RawDocumentBuf`] or any type that contains valid BSON data, including static binary literals,
@@ -47,7 +49,7 @@ use crate::{oid::ObjectId, spec::ElementType, Document};
 /// # use bson::error::Error;
 /// use bson::raw::RawDocument;
 ///
-/// let doc = RawDocument::decode_from_bytes(b"\x13\x00\x00\x00\x02hi\x00\x06\x00\x00\x00y'all\x00\x00")?;
+/// let doc = RawDocument::from_bytes(b"\x13\x00\x00\x00\x02hi\x00\x06\x00\x00\x00y'all\x00\x00")?;
 /// let mut iter = doc.into_iter();
 /// let (key, value) = iter.next().unwrap()?;
 /// assert_eq!(key, "hi");
@@ -64,11 +66,14 @@ use crate::{oid::ObjectId, spec::ElementType, Document};
 /// ```
 /// use bson::raw::RawDocument;
 ///
-/// let doc = RawDocument::decode_from_bytes(b"\x13\x00\x00\x00\x02hi\x00\x06\x00\x00\x00y'all\x00\x00")?;
+/// let doc = RawDocument::from_bytes(b"\x13\x00\x00\x00\x02hi\x00\x06\x00\x00\x00y'all\x00\x00")?;
 /// assert_eq!(doc.get_str("hi")?, "y'all");
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
-#[derive(PartialEq)]
+///
+/// This can be converted to a parsed [`Document`] via `try_into`.  If duplicate keys exist in the
+/// raw document, only the last value for a given key will be present in the parsed `Document`.
+#[derive(PartialEq, Eq, Hash)]
 #[repr(transparent)]
 pub struct RawDocument {
     data: [u8],
@@ -90,10 +95,10 @@ impl RawDocument {
     /// ```
     /// use bson::raw::RawDocument;
     ///
-    /// let doc = RawDocument::decode_from_bytes(b"\x05\0\0\0\0")?;
+    /// let doc = RawDocument::from_bytes(b"\x05\0\0\0\0")?;
     /// # Ok::<(), bson::error::Error>(())
     /// ```
-    pub fn decode_from_bytes<D: AsRef<[u8]> + ?Sized>(data: &D) -> RawResult<&RawDocument> {
+    pub fn from_bytes<D: AsRef<[u8]> + ?Sized>(data: &D) -> RawResult<&RawDocument> {
         let data = data.as_ref();
 
         if data.len() < 5 {
@@ -102,7 +107,7 @@ impl RawDocument {
 
         let length = i32_from_slice(data)?;
 
-        if data.len() as i32 != length {
+        if usize::try_from(length).ok() != Some(data.len()) {
             return Err(Error::malformed_bytes("document length incorrect"));
         }
 
@@ -127,22 +132,8 @@ impl RawDocument {
         unsafe { &*(data.as_ref() as *const [u8] as *const RawDocument) }
     }
 
-    /// Creates a new [`RawDocumentBuf`] with an owned copy of the BSON bytes.
-    ///
-    /// ```
-    /// use bson::raw::{RawDocument, RawDocumentBuf};
-    ///
-    /// let data = b"\x05\0\0\0\0";
-    /// let doc_ref = RawDocument::decode_from_bytes(data)?;
-    /// let doc: RawDocumentBuf = doc_ref.to_raw_document_buf();
-    /// # Ok::<(), bson::error::Error>(())
-    pub fn to_raw_document_buf(&self) -> RawDocumentBuf {
-        // unwrap is ok here because we already verified the bytes in `RawDocumentRef::new`
-        RawDocumentBuf::decode_from_bytes(self.data.to_owned()).unwrap()
-    }
-
     /// Gets a reference to the value corresponding to the given key by iterating until the key is
-    /// found.
+    /// found.  If duplicate keys exist, only the first one will be returned.
     ///
     /// ```
     /// # use bson::error::Error;
@@ -160,6 +151,24 @@ impl RawDocument {
     /// ```
     pub fn get(&self, key: impl AsRef<str>) -> RawResult<Option<RawBsonRef<'_>>> {
         for elem in RawIter::new(self) {
+            let elem = elem?;
+            if key.as_ref() == elem.key().as_str() {
+                return Ok(Some(elem.try_into()?));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Gets a reference to the value corresponding to the given key by iterating until the key is
+    /// found. Returns an error if a cstring is encountered that exceeds the provided `len`.
+    #[cfg(feature = "sfp-internal")]
+    #[doc(hidden)]
+    pub fn get_with_max_cstr_parse_len(
+        &self,
+        key: impl AsRef<str>,
+        len: usize,
+    ) -> RawResult<Option<RawBsonRef<'_>>> {
+        for elem in RawIter::new(self).max_cstr_parse_len(len) {
             let elem = elem?;
             if key.as_ref() == elem.key().as_str() {
                 return Ok(Some(elem.try_into()?));
@@ -492,79 +501,18 @@ impl RawDocument {
         self.as_bytes().len() == MIN_BSON_DOCUMENT_SIZE as usize
     }
 
-    pub(crate) fn cstring_bytes_at(&self, start_at: usize) -> RawResult<&[u8]> {
-        let buf = &self.as_bytes()[start_at..];
-
-        let mut splits = buf.splitn(2, |x| *x == 0);
-        let value = splits
-            .next()
-            .ok_or_else(|| RawError::malformed_bytes("no value"))?;
-        if splits.next().is_some() {
-            Ok(value)
-        } else {
-            Err(RawError::malformed_bytes("expected null terminator"))
-        }
-    }
-
-    pub(crate) fn read_cstring_at(&self, start_at: usize) -> RawResult<&CStr> {
-        let bytes = self.cstring_bytes_at(start_at)?;
-        let s = try_to_str(bytes)?;
-        s.try_into()
-    }
-
-    /// Copy this into a [`Document`], returning an error if invalid BSON is encountered.
-    pub fn to_document(&self) -> RawResult<Document> {
-        self.try_into()
-    }
-
-    /// Copy this into a [`Document`], returning an error if invalid BSON is encountered.  Any
-    /// invalid UTF-8 sequences will be replaced with the Unicode replacement character.
-    pub fn to_document_utf8_lossy(&self) -> RawResult<Document> {
-        let mut out = Document::new();
-        for elem in self.iter_elements() {
-            let elem = elem?;
-            let value = deep_utf8_lossy(elem.value_utf8_lossy()?)?;
-            out.insert(elem.key().as_str(), value);
-        }
-        Ok(out)
-    }
-}
-
-fn deep_utf8_lossy(src: RawBson) -> RawResult<Bson> {
-    match src {
-        RawBson::Array(arr) => {
-            let mut tmp = vec![];
-            for elem in arr.iter_elements() {
-                tmp.push(deep_utf8_lossy(elem?.value_utf8_lossy()?)?);
-            }
-            Ok(Bson::Array(tmp))
-        }
-        RawBson::Document(doc) => {
-            let mut tmp = doc! {};
-            for elem in doc.iter_elements() {
-                let elem = elem?;
-                tmp.insert(
-                    elem.key().as_str(),
-                    deep_utf8_lossy(elem.value_utf8_lossy()?)?,
-                );
-            }
-            Ok(Bson::Document(tmp))
-        }
-        RawBson::JavaScriptCodeWithScope(RawJavaScriptCodeWithScope { code, scope }) => {
-            let mut tmp = doc! {};
-            for elem in scope.iter_elements() {
-                let elem = elem?;
-                tmp.insert(
-                    elem.key().as_str(),
-                    deep_utf8_lossy(elem.value_utf8_lossy()?)?,
-                );
-            }
-            Ok(Bson::JavaScriptCodeWithScope(JavaScriptCodeWithScope {
-                code,
-                scope: tmp,
-            }))
-        }
-        v => v.try_into(),
+    pub(crate) fn try_into_parsed(&self, depth: u32) -> RawResult<Document> {
+        check_recursion_limit(depth)?;
+        self.into_iter()
+            .map(|res| {
+                res.and_then(|(k, v)| {
+                    Ok((
+                        k.as_str().to_owned(),
+                        v.try_into_parsed(depth.saturating_add(1))?,
+                    ))
+                })
+            })
+            .collect()
     }
 }
 
@@ -633,7 +581,9 @@ impl ToOwned for RawDocument {
     type Owned = RawDocumentBuf;
 
     fn to_owned(&self) -> Self::Owned {
-        self.to_raw_document_buf()
+        // unwrap is ok here because we already verified the bytes in
+        // `RawDocument::from_bytes`
+        RawDocumentBuf::from_bytes(self.data.to_owned()).unwrap()
     }
 }
 
@@ -643,14 +593,76 @@ impl<'a> From<&'a RawDocument> for Cow<'a, RawDocument> {
     }
 }
 
-impl TryFrom<&RawDocument> for crate::Document {
+impl TryFrom<&RawDocument> for Document {
     type Error = RawError;
 
     fn try_from(rawdoc: &RawDocument) -> RawResult<Document> {
-        rawdoc
-            .into_iter()
-            .map(|res| res.and_then(|(k, v)| Ok((k.as_str().to_owned(), v.try_into()?))))
-            .collect()
+        rawdoc.try_into_parsed(0)
+    }
+}
+
+impl TryFrom<&RawDocument> for Bson {
+    type Error = RawError;
+
+    fn try_from(value: &RawDocument) -> RawResult<Self> {
+        value.try_into().map(Bson::Document)
+    }
+}
+
+impl TryFrom<&RawDocument> for Utf8Lossy<Document> {
+    type Error = RawError;
+
+    fn try_from(rawdoc: &RawDocument) -> RawResult<Utf8Lossy<Document>> {
+        let mut out = Document::new();
+        for elem in rawdoc.iter_elements() {
+            let elem = elem?;
+            let value = deep_utf8_lossy(elem.value_utf8_lossy()?, 0)?;
+            out.insert(elem.key().as_str(), value);
+        }
+        Ok(Utf8Lossy(out))
+    }
+}
+
+fn deep_utf8_lossy(src: RawBson, depth: u32) -> RawResult<Bson> {
+    check_recursion_limit(depth)?;
+    match src {
+        RawBson::Array(arr) => {
+            let mut tmp = vec![];
+            for elem in arr.iter_elements() {
+                tmp.push(deep_utf8_lossy(
+                    elem?.value_utf8_lossy()?,
+                    depth.saturating_add(1),
+                )?);
+            }
+            Ok(Bson::Array(tmp))
+        }
+        RawBson::Document(doc) => {
+            let mut tmp = doc! {};
+            for elem in doc.iter_elements() {
+                let elem = elem?;
+                tmp.insert(
+                    elem.key().as_str(),
+                    deep_utf8_lossy(elem.value_utf8_lossy()?, depth.saturating_add(1))?,
+                );
+            }
+            Ok(Bson::Document(tmp))
+        }
+        RawBson::JavaScriptCodeWithScope(RawJavaScriptCodeWithScope { code, scope }) => {
+            let mut tmp = doc! {};
+            for elem in scope.iter_elements() {
+                let elem = elem?;
+                // the scope is a nested document, so it counts as an extra level of nesting
+                tmp.insert(
+                    elem.key().as_str(),
+                    deep_utf8_lossy(elem.value_utf8_lossy()?, depth.saturating_add(2))?,
+                );
+            }
+            Ok(Bson::JavaScriptCodeWithScope(JavaScriptCodeWithScope {
+                code,
+                scope: tmp,
+            }))
+        }
+        v => v.try_into(),
     }
 }
 
@@ -662,11 +674,43 @@ impl TryFrom<RawDocumentBuf> for Document {
     }
 }
 
+impl TryFrom<RawDocumentBuf> for Bson {
+    type Error = RawError;
+
+    fn try_from(value: RawDocumentBuf) -> RawResult<Self> {
+        Bson::try_from(value.as_ref())
+    }
+}
+
+impl TryFrom<RawDocumentBuf> for Utf8Lossy<Document> {
+    type Error = crate::error::Error;
+
+    fn try_from(raw: RawDocumentBuf) -> Result<Utf8Lossy<Document>> {
+        Utf8Lossy::<Document>::try_from(raw.as_ref())
+    }
+}
+
 impl TryFrom<&RawDocumentBuf> for Document {
     type Error = crate::error::Error;
 
     fn try_from(raw: &RawDocumentBuf) -> Result<Document> {
         Document::try_from(raw.as_ref())
+    }
+}
+
+impl TryFrom<&RawDocumentBuf> for Bson {
+    type Error = RawError;
+
+    fn try_from(value: &RawDocumentBuf) -> RawResult<Self> {
+        Bson::try_from(value.as_ref())
+    }
+}
+
+impl TryFrom<&RawDocumentBuf> for Utf8Lossy<Document> {
+    type Error = crate::error::Error;
+
+    fn try_from(raw: &RawDocumentBuf) -> Result<Utf8Lossy<Document>> {
+        Utf8Lossy::<Document>::try_from(raw.as_ref())
     }
 }
 

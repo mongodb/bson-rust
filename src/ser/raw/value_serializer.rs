@@ -1,28 +1,28 @@
 use std::convert::TryFrom;
 
 use serde::{
-    ser::{Error as SerdeError, Impossible, SerializeMap, SerializeStruct},
     Serialize,
+    ser::{Error as SerdeError, Impossible, SerializeMap, SerializeStruct},
 };
 
 use crate::{
-    base64,
-    oid::ObjectId,
-    raw::{write_string, RAW_DOCUMENT_NEWTYPE},
-    ser::{Error, Result},
-    spec::{BinarySubtype, ElementType},
     RawBinaryRef,
     RawBsonRef,
     RawDocument,
     RawJavaScriptCodeWithScopeRef,
+    base64,
+    oid::ObjectId,
+    raw::{RAW_DOCUMENT_NEWTYPE, write_string},
+    ser::{Error, Result},
+    spec::{BinarySubtype, ElementType},
 };
 
-use super::{document_serializer::DocumentSerializer, Serializer};
+use super::{RawSerializer, document_serializer::DocumentSerializer};
 
 /// A serializer used specifically for serializing the serde-data-model form of a BSON type (e.g.
 /// [`Binary`]) to raw bytes.
-pub(crate) struct ValueSerializer<'a> {
-    root_serializer: &'a mut Serializer,
+pub struct ValueSerializer<'a, 'b> {
+    root_serializer: &'a mut RawSerializer<'b>,
     state: SerializationStep,
 }
 
@@ -124,8 +124,8 @@ impl From<ValueType> for ElementType {
     }
 }
 
-impl<'a> ValueSerializer<'a> {
-    pub(super) fn new(rs: &'a mut Serializer, value_type: ValueType) -> Self {
+impl<'a, 'b> ValueSerializer<'a, 'b> {
+    pub(super) fn new(rs: &'a mut RawSerializer<'b>, value_type: ValueType) -> Self {
         let state = match value_type {
             ValueType::DateTime => SerializationStep::DateTime,
             ValueType::Binary => SerializationStep::Binary,
@@ -155,7 +155,7 @@ impl<'a> ValueSerializer<'a> {
     }
 }
 
-impl<'b> serde::Serializer for &'b mut ValueSerializer<'_> {
+impl<'a, 'b> serde::Serializer for &'a mut ValueSerializer<'_, 'b> {
     type Ok = ();
     type Error = Error;
 
@@ -163,7 +163,7 @@ impl<'b> serde::Serializer for &'b mut ValueSerializer<'_> {
     type SerializeTuple = Impossible<(), Error>;
     type SerializeTupleStruct = Impossible<(), Error>;
     type SerializeTupleVariant = Impossible<(), Error>;
-    type SerializeMap = CodeWithScopeSerializer<'b>;
+    type SerializeMap = CodeWithScopeSerializer<'a, 'b>;
     type SerializeStruct = Self;
     type SerializeStructVariant = Impossible<(), Error>;
 
@@ -199,7 +199,7 @@ impl<'b> serde::Serializer for &'b mut ValueSerializer<'_> {
                 let increment = u32::try_from(v).map_err(Error::custom)?;
 
                 RawBsonRef::Timestamp(crate::Timestamp { time, increment })
-                    .append_to(&mut self.root_serializer.bytes);
+                    .append_to(self.root_serializer.bytes);
 
                 Ok(())
             }
@@ -215,7 +215,7 @@ impl<'b> serde::Serializer for &'b mut ValueSerializer<'_> {
                     subtype: v.into(),
                     bytes,
                 };
-                RawBsonRef::Binary(binary).append_to(&mut self.root_serializer.bytes);
+                RawBsonRef::Binary(binary).append_to(self.root_serializer.bytes);
                 self.state = SerializationStep::Done;
                 Ok(())
             }
@@ -258,11 +258,11 @@ impl<'b> serde::Serializer for &'b mut ValueSerializer<'_> {
             SerializationStep::DateTimeNumberLong => {
                 let millis = v.parse().map_err(Error::custom)?;
                 RawBsonRef::DateTime(crate::DateTime::from_millis(millis))
-                    .append_to(&mut self.root_serializer.bytes);
+                    .append_to(self.root_serializer.bytes);
             }
             SerializationStep::Oid => {
                 let oid = ObjectId::parse_str(v).map_err(Error::custom)?;
-                RawBsonRef::ObjectId(oid).append_to(&mut self.root_serializer.bytes);
+                RawBsonRef::ObjectId(oid).append_to(self.root_serializer.bytes);
             }
             SerializationStep::BinaryBytes => {
                 self.state = SerializationStep::BinarySubType {
@@ -274,10 +274,10 @@ impl<'b> serde::Serializer for &'b mut ValueSerializer<'_> {
                 let subtype: BinarySubtype = subtype_byte[0].into();
                 let bytes = &base64::decode(base64.as_str()).map_err(Error::custom)?;
                 let binary = RawBinaryRef { subtype, bytes };
-                RawBsonRef::Binary(binary).append_to(&mut self.root_serializer.bytes);
+                RawBsonRef::Binary(binary).append_to(self.root_serializer.bytes);
             }
             SerializationStep::Symbol => {
-                RawBsonRef::Symbol(v).append_to(&mut self.root_serializer.bytes);
+                RawBsonRef::Symbol(v).append_to(self.root_serializer.bytes);
             }
             SerializationStep::DbPointerRef => {
                 self.state = SerializationStep::DbPointerId { ns: v.to_owned() };
@@ -285,7 +285,7 @@ impl<'b> serde::Serializer for &'b mut ValueSerializer<'_> {
             SerializationStep::DbPointerId { ns } => {
                 let id = ObjectId::parse_str(v).map_err(Error::custom)?;
                 RawBsonRef::DbPointer(crate::RawDbPointerRef { namespace: ns, id })
-                    .append_to(&mut self.root_serializer.bytes);
+                    .append_to(self.root_serializer.bytes);
             }
             SerializationStep::RegExPattern => {
                 self.state = SerializationStep::RegExOptions {
@@ -301,10 +301,10 @@ impl<'b> serde::Serializer for &'b mut ValueSerializer<'_> {
                     pattern: pattern.as_ref(),
                     options: options.as_str().try_into()?,
                 })
-                .append_to(&mut self.root_serializer.bytes);
+                .append_to(self.root_serializer.bytes);
             }
             SerializationStep::Code => {
-                RawBsonRef::JavaScriptCode(v).append_to(&mut self.root_serializer.bytes);
+                RawBsonRef::JavaScriptCode(v).append_to(self.root_serializer.bytes);
             }
             SerializationStep::CodeWithScopeCode => {
                 self.state = SerializationStep::CodeWithScopeScope {
@@ -316,7 +316,7 @@ impl<'b> serde::Serializer for &'b mut ValueSerializer<'_> {
                 return Err(Error::custom(format!(
                     "can't serialize string for step {:?}",
                     s
-                )))
+                )));
             }
         }
         Ok(())
@@ -327,7 +327,7 @@ impl<'b> serde::Serializer for &'b mut ValueSerializer<'_> {
         match self.state {
             SerializationStep::Decimal128Value => {
                 let dec = crate::Decimal128::from_bytes(v.try_into().map_err(Error::custom)?);
-                RawBsonRef::Decimal128(dec).append_to(&mut self.root_serializer.bytes);
+                RawBsonRef::Decimal128(dec).append_to(self.root_serializer.bytes);
                 Ok(())
             }
             SerializationStep::BinaryBytes => {
@@ -337,9 +337,9 @@ impl<'b> serde::Serializer for &'b mut ValueSerializer<'_> {
             SerializationStep::CodeWithScopeScope { ref code, raw } if raw => {
                 let raw = RawJavaScriptCodeWithScopeRef {
                     code,
-                    scope: RawDocument::decode_from_bytes(v).map_err(Error::custom)?,
+                    scope: RawDocument::from_bytes(v).map_err(Error::custom)?,
                 };
-                RawBsonRef::JavaScriptCodeWithScope(raw).append_to(&mut self.root_serializer.bytes);
+                RawBsonRef::JavaScriptCodeWithScope(raw).append_to(self.root_serializer.bytes);
                 self.state = SerializationStep::Done;
                 Ok(())
             }
@@ -386,13 +386,7 @@ impl<'b> serde::Serializer for &'b mut ValueSerializer<'_> {
         T: Serialize + ?Sized,
     {
         match (&mut self.state, name) {
-            (
-                SerializationStep::CodeWithScopeScope {
-                    code: _,
-                    ref mut raw,
-                },
-                RAW_DOCUMENT_NEWTYPE,
-            ) => {
+            (SerializationStep::CodeWithScopeScope { code: _, raw }, RAW_DOCUMENT_NEWTYPE) => {
                 *raw = true;
                 value.serialize(self)
             }
@@ -475,7 +469,7 @@ impl<'b> serde::Serializer for &'b mut ValueSerializer<'_> {
     }
 }
 
-impl SerializeStruct for &mut ValueSerializer<'_> {
+impl SerializeStruct for &mut ValueSerializer<'_, '_> {
     type Ok = ();
     type Error = Error;
 
@@ -605,24 +599,24 @@ impl SerializeStruct for &mut ValueSerializer<'_> {
     }
 }
 
-pub(crate) struct CodeWithScopeSerializer<'a> {
+pub struct CodeWithScopeSerializer<'a, 'b> {
     start: usize,
-    doc: DocumentSerializer<'a>,
+    doc: DocumentSerializer<'a, 'b>,
 }
 
-impl<'a> CodeWithScopeSerializer<'a> {
+impl<'a, 'b> CodeWithScopeSerializer<'a, 'b> {
     #[inline]
-    fn start(code: &str, rs: &'a mut Serializer) -> Self {
+    fn start(code: &str, rs: &'a mut RawSerializer<'b>) -> Self {
         let start = rs.bytes.len();
-        RawBsonRef::Int32(0).append_to(&mut rs.bytes); // placeholder length
-        write_string(&mut rs.bytes, code);
+        RawBsonRef::Int32(0).append_to(rs.bytes); // placeholder length
+        write_string(rs.bytes, code);
 
         let doc = DocumentSerializer::start(rs);
         Self { start, doc }
     }
 }
 
-impl SerializeMap for CodeWithScopeSerializer<'_> {
+impl SerializeMap for CodeWithScopeSerializer<'_, '_> {
     type Ok = ();
     type Error = Error;
 
@@ -646,8 +640,7 @@ impl SerializeMap for CodeWithScopeSerializer<'_> {
     fn end(self) -> Result<Self::Ok> {
         let result = self.doc.end_doc()?;
 
-        let total_len = (result.root_serializer.bytes.len() - self.start) as i32;
-        result.root_serializer.replace_i32(self.start, total_len);
+        result.root_serializer.write_length_at(self.start)?;
         Ok(())
     }
 }

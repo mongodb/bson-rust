@@ -5,7 +5,7 @@ use std::{
 
 use crate::{RawArray, RawBsonRef, RawDocumentBuf};
 
-use super::{document_buf::BindRawBsonRef, RawArrayIter};
+use super::{RawArrayIter, document_buf::BindRawBsonRef};
 
 /// An owned BSON array value (akin to [`std::path::PathBuf`]), backed by a buffer of raw BSON
 /// bytes. This type can be used to construct owned array values, which can be used to append to
@@ -38,10 +38,11 @@ use super::{document_buf::BindRawBsonRef, RawArrayIter};
 /// any of the type-specific getters, such as [`RawArray::get_object_id`] or [`RawArray::get_str`].
 /// Note that accessing elements is an O(N) operation, as it requires iterating through the document
 /// from the beginning to find the requested key.
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Eq)]
+#[cfg_attr(feature = "facet-unstable", derive(facet::Facet), facet(opaque = crate::facet::opaque::RawArrayBufAdapter))]
 pub struct RawArrayBuf {
     inner: RawDocumentBuf,
-    len: usize,
+    len: Option<usize>,
 }
 
 impl RawArrayBuf {
@@ -49,16 +50,16 @@ impl RawArrayBuf {
     pub fn new() -> RawArrayBuf {
         Self {
             inner: RawDocumentBuf::new(),
-            len: 0,
+            len: Some(0),
         }
     }
 
     /// Construct a new [`RawArrayBuf`] from the provided [`Vec`] of bytes.
-    ///
-    /// This involves a traversal of the array to count the values.
     pub(crate) fn from_raw_document_buf(doc: RawDocumentBuf) -> Self {
-        let len = doc.iter().count();
-        Self { inner: doc, len }
+        Self {
+            inner: doc,
+            len: None,
+        }
     }
 
     /// Append a value to the end of the array.
@@ -90,11 +91,27 @@ impl RawArrayBuf {
     /// # Ok::<(), Error>(())
     /// ```
     pub fn push(&mut self, value: impl BindRawBsonRef) {
+        let len = self.len.get_or_insert_with(|| self.inner.iter().count());
         self.inner.append(
-            super::CString::from_string_unchecked(self.len.to_string()),
+            super::CString::from_string_unchecked(len.to_string()),
             value,
         );
-        self.len += 1;
+        *len += 1;
+    }
+}
+
+// The length field is lazily computed; it doesn't count for equality.
+impl PartialEq for RawArrayBuf {
+    fn eq(&self, other: &Self) -> bool {
+        self.inner.eq(&other.inner)
+    }
+}
+
+// Hash has to be consistent across owned and borrowed forms; this means that RawArrayBuf has to
+// hash the same as RawArray, so don't include the length field.
+impl std::hash::Hash for RawArrayBuf {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.inner.hash(state);
     }
 }
 
@@ -202,5 +219,17 @@ impl TryFrom<crate::Array> for RawArrayBuf {
             tmp.push(raw);
         }
         Ok(tmp)
+    }
+}
+
+impl From<RawDocumentBuf> for RawArrayBuf {
+    fn from(value: RawDocumentBuf) -> Self {
+        Self::from_raw_document_buf(value)
+    }
+}
+
+impl From<RawArrayBuf> for RawDocumentBuf {
+    fn from(value: RawArrayBuf) -> Self {
+        value.inner
     }
 }

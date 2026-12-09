@@ -24,6 +24,7 @@ use crate::error::{Decimal128ErrorKind, Error, Result};
 /// # example().unwrap()
 /// ```
 #[derive(Copy, Clone, Hash, PartialEq, Eq)]
+#[cfg_attr(feature = "facet-unstable", derive(facet::Facet), facet(opaque = crate::facet::opaque::Decimal128Adapter))]
 pub struct Decimal128 {
     /// BSON bytes containing the decimal128. Stored for round tripping.
     pub(crate) bytes: [u8; 16],
@@ -38,6 +39,18 @@ impl Decimal128 {
     /// Returns the raw byte representation of this `Decimal128`.
     pub fn bytes(&self) -> [u8; 128 / 8] {
         self.bytes
+    }
+
+    pub(crate) fn parse(bytes: &[u8]) -> Result<Self> {
+        let arr: [u8; 128 / 8] = bytes
+            .try_into()
+            .map_err(|e: std::array::TryFromSliceError| Error::malformed_bytes(e))?;
+        Ok(Self::from_bytes(arr))
+    }
+
+    #[cfg(feature = "facet-unstable")]
+    pub(crate) fn as_bytes_slice(&self) -> &[u8] {
+        &self.bytes
     }
 
     #[cfg(feature = "serde")]
@@ -349,12 +362,19 @@ impl std::str::FromStr for ParsedDecimal128 {
                         exp_str = "0";
                     }
                     Some((_, "")) => {
-                        return Err(Error::decimal128(Decimal128ErrorKind::EmptyExponent {}))
+                        return Err(Error::decimal128(Decimal128ErrorKind::EmptyExponent {}));
                     }
                     Some((pre, post)) => {
                         decimal_str = pre;
                         exp_str = post;
                     }
+                }
+                // The coefficient must have at least one digit, and nothing but digits and an
+                // optional decimal point.
+                if !decimal_str.bytes().any(|b| b.is_ascii_digit())
+                    || !decimal_str.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+                {
+                    return Err(Error::decimal128(Decimal128ErrorKind::Unparseable {}));
                 }
                 // Initially parse the exponent as an i128 to handle corner cases with zero
                 // coefficients and very large exponents.

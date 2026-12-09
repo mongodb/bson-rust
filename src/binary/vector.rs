@@ -4,7 +4,7 @@ use std::{
 };
 
 use super::{Binary, Error, Result};
-use crate::{spec::BinarySubtype, Bson, RawBson};
+use crate::{Bson, RawBson, spec::BinarySubtype};
 
 const INT8: u8 = 0x03;
 const FLOAT32: u8 = 0x27;
@@ -22,6 +22,8 @@ const PACKED_BIT: u8 = 0x10;
 /// `Vector` serializes to and deserializes from a `Binary`.
 ///
 /// ```rust
+/// # #[cfg(feature = "serde")]
+/// # {
 /// # use serde::{Serialize, Deserialize};
 /// # use bson::{binary::Vector, error::Result, spec::ElementType};
 /// #[derive(Serialize, Deserialize)]
@@ -35,6 +37,7 @@ const PACKED_BIT: u8 = 0x10;
 ///
 /// let data: Data = bson::deserialize_from_document(document).unwrap();
 /// assert_eq!(data.vector, Vector::Int8(vec![0, 1, 2]));
+/// # }
 /// ```
 ///
 /// See the
@@ -87,7 +90,7 @@ impl PackedBitVector {
     /// ```
     ///
     /// Padding must be within 0-7 inclusive. Padding must be 0 or unspecified if the provided
-    /// vector is empty.
+    /// vector is empty. The ignored bits in the vector must all be 0.
     pub fn new(vector: Vec<u8>, padding: impl Into<Option<u8>>) -> Result<Self> {
         let padding = padding.into().unwrap_or(0);
         if !(0..8).contains(&padding) {
@@ -95,10 +98,22 @@ impl PackedBitVector {
                 "vector padding must be within 0-7 inclusive, got {padding}"
             )));
         }
-        if padding != 0 && vector.is_empty() {
-            return Err(Error::binary(format!(
-                "cannot specify non-zero padding if the provided vector is empty, got {padding}",
-            )));
+        match vector.last() {
+            Some(last) => {
+                if last.trailing_zeros() < u32::from(padding) {
+                    return Err(Error::binary(
+                        "the ignored bits in a packed bit vector must all be 0",
+                    ));
+                }
+            }
+            None => {
+                if padding != 0 {
+                    return Err(Error::binary(format!(
+                        "cannot specify non-zero padding if the provided vector is empty, got \
+                         {padding}"
+                    )));
+                }
+            }
         }
         Ok(Self { vector, padding })
     }

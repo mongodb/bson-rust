@@ -1,6 +1,9 @@
 use core::str;
 
-use crate::error::{Error, Result};
+use crate::{
+    RawBson,
+    error::{Error, Result},
+};
 
 #[allow(rustdoc::invalid_rust_codeblocks)]
 /// A borrowed BSON-spec cstring: Zero or more UTF-8 encoded characters, excluding the nul byte.
@@ -27,7 +30,7 @@ use crate::error::{Error, Result};
 /// // bson::raw::CStr does not:
 /// let invalid: &bson::raw::CStr = cstr!("foo\0bar");  // will not compile
 /// ```
-#[derive(Debug, Eq)]
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(transparent)]
 pub struct CStr {
     data: [u8],
@@ -92,12 +95,6 @@ impl CStr {
     }
 }
 
-impl PartialEq for CStr {
-    fn eq(&self, other: &CStr) -> bool {
-        self.as_str() == other.as_str()
-    }
-}
-
 impl PartialEq<str> for CStr {
     fn eq(&self, other: &str) -> bool {
         self.as_str() == other
@@ -113,24 +110,6 @@ impl PartialEq<CString> for CStr {
 impl PartialEq<String> for CStr {
     fn eq(&self, other: &String) -> bool {
         self.as_str() == other.as_str()
-    }
-}
-
-impl std::hash::Hash for CStr {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        self.as_str().hash(state);
-    }
-}
-
-impl Ord for CStr {
-    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        self.as_str().cmp(other.as_str())
-    }
-}
-
-impl PartialOrd for CStr {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        Some(self.cmp(other))
     }
 }
 
@@ -163,6 +142,12 @@ impl AsRef<str> for CStr {
 impl<'a> From<&'a CStr> for &'a str {
     fn from(value: &'a CStr) -> Self {
         value.as_str()
+    }
+}
+
+impl Default for &CStr {
+    fn default() -> Self {
+        cstr!("")
     }
 }
 
@@ -233,7 +218,8 @@ pub use cstr;
 ///
 /// Like `CStr`, this differs from [`std::ffi::CString`] in that it is required to be valid UTF-8,
 /// and does not include the nul terminator in the buffer.
-#[derive(Clone, Eq)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+#[cfg_attr(feature = "facet-unstable", derive(facet::Facet), facet(opaque = crate::facet::opaque::CStringAdapter))]
 #[repr(transparent)]
 pub struct CString {
     data: String,
@@ -258,6 +244,11 @@ impl TryFrom<&str> for CString {
 }
 
 impl CString {
+    /// Creates a new empty `CString`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
     pub(crate) fn from_string_unchecked(data: String) -> Self {
         Self { data }
     }
@@ -293,6 +284,12 @@ impl From<CString> for String {
     }
 }
 
+impl From<CString> for RawBson {
+    fn from(value: CString) -> Self {
+        RawBson::String(value.into())
+    }
+}
+
 impl std::ops::Deref for CString {
     type Target = CStr;
 
@@ -319,12 +316,6 @@ impl std::fmt::Display for CString {
     }
 }
 
-impl PartialEq for CString {
-    fn eq(&self, other: &Self) -> bool {
-        self.data == other.data
-    }
-}
-
 impl PartialEq<CStr> for CString {
     fn eq(&self, other: &CStr) -> bool {
         self.data.as_str() == other.as_str()
@@ -340,12 +331,6 @@ impl PartialEq<String> for CString {
 impl PartialEq<str> for CString {
     fn eq(&self, other: &str) -> bool {
         self.data.as_str() == other
-    }
-}
-
-impl std::hash::Hash for CString {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        self.data.hash(state);
     }
 }
 

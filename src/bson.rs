@@ -22,17 +22,38 @@
 //! BSON definition
 
 use std::{
+    collections::HashSet,
     convert::TryFrom,
     fmt::{self, Debug, Display, Formatter},
     hash::Hash,
+    num::NonZero,
     ops::Index,
 };
 
 pub use crate::document::Document;
-use crate::{oid, raw::CString, spec::ElementType, Binary, Decimal128};
+#[cfg(feature = "facet-unstable")]
+use crate::facet::opaque;
+use crate::{
+    Binary,
+    Decimal128,
+    RawBsonRef,
+    error::{Error, Result},
+    oid,
+    raw::{CString, doc_writer::DocWriter},
+    spec::ElementType,
+};
 
 /// Possible BSON value types.
-#[derive(Clone, Default, PartialEq)]
+///
+/// Note that `Bson`'s [`PartialEq`] implementation is byte value equality, so `Bson::Double(v)` and
+/// `v` may compare differently.
+#[derive(Clone, Default)]
+#[cfg_attr(
+    feature = "facet-unstable",
+    repr(C),
+    derive(facet::Facet),
+    facet(opaque = crate::facet::opaque::BsonAdapter)
+)]
 pub enum Bson {
     /// 64-bit binary floating point
     Double(f64),
@@ -84,34 +105,58 @@ pub type Array = Vec<Bson>;
 
 impl Hash for Bson {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        std::mem::discriminant(self).hash(state);
         match self {
-            Bson::Double(double) => {
-                if *double == 0.0_f64 {
-                    // There are 2 zero representations, +0 and -0, which
-                    // compare equal but have different bits. We use the +0 hash
-                    // for both so that hash(+0) == hash(-0).
-                    0.0_f64.to_bits().hash(state);
-                } else {
-                    double.to_bits().hash(state);
-                }
+            Self::Double(double) => double.to_bits().hash(state),
+            Self::String(x) => x.hash(state),
+            Self::Array(x) => x.hash(state),
+            Self::Document(x) => x.hash(state),
+            Self::Boolean(x) => x.hash(state),
+            Self::RegularExpression(x) => x.hash(state),
+            Self::JavaScriptCode(x) => x.hash(state),
+            Self::JavaScriptCodeWithScope(x) => x.hash(state),
+            Self::Int32(x) => x.hash(state),
+            Self::Int64(x) => x.hash(state),
+            Self::Timestamp(x) => x.hash(state),
+            Self::Binary(x) => x.hash(state),
+            Self::ObjectId(x) => x.hash(state),
+            Self::DateTime(x) => x.hash(state),
+            Self::Symbol(x) => x.hash(state),
+            Self::Decimal128(x) => x.hash(state),
+            Self::DbPointer(x) => x.hash(state),
+            Self::Null | Self::Undefined | Self::MaxKey | Self::MinKey => (),
+        }
+    }
+}
+
+impl PartialEq for Bson {
+    fn eq(&self, other: &Self) -> bool {
+        match self {
+            Self::Double(s) => matches!(other, Self::Double(o) if s.to_bits() == o.to_bits()),
+            Self::String(s) => matches!(other, Self::String(o) if s == o),
+            Self::Array(s) => matches!(other, Self::Array(o) if s == o),
+            Self::Document(s) => matches!(other, Self::Document(o) if s == o),
+            Self::Boolean(s) => matches!(other, Self::Boolean(o) if s == o),
+            Self::RegularExpression(s) => {
+                matches!(other, Self::RegularExpression(o) if s == o)
             }
-            Bson::String(x) => x.hash(state),
-            Bson::Array(x) => x.hash(state),
-            Bson::Document(x) => x.hash(state),
-            Bson::Boolean(x) => x.hash(state),
-            Bson::RegularExpression(x) => x.hash(state),
-            Bson::JavaScriptCode(x) => x.hash(state),
-            Bson::JavaScriptCodeWithScope(x) => x.hash(state),
-            Bson::Int32(x) => x.hash(state),
-            Bson::Int64(x) => x.hash(state),
-            Bson::Timestamp(x) => x.hash(state),
-            Bson::Binary(x) => x.hash(state),
-            Bson::ObjectId(x) => x.hash(state),
-            Bson::DateTime(x) => x.hash(state),
-            Bson::Symbol(x) => x.hash(state),
-            Bson::Decimal128(x) => x.hash(state),
-            Bson::DbPointer(x) => x.hash(state),
-            Bson::Null | Bson::Undefined | Bson::MaxKey | Bson::MinKey => (),
+            Self::JavaScriptCode(s) => matches!(other, Self::JavaScriptCode(o) if s == o),
+            Self::JavaScriptCodeWithScope(s) => {
+                matches!(other, Self::JavaScriptCodeWithScope(o) if s == o)
+            }
+            Self::Int32(s) => matches!(other, Self::Int32(o) if s == o),
+            Self::Int64(s) => matches!(other, Self::Int64(o) if s == o),
+            Self::Timestamp(s) => matches!(other, Self::Timestamp(o) if s == o),
+            Self::Binary(s) => matches!(other, Self::Binary(o) if s == o),
+            Self::ObjectId(s) => matches!(other, Self::ObjectId(o) if s == o),
+            Self::DateTime(s) => matches!(other, Self::DateTime(o) if s == o),
+            Self::Symbol(s) => matches!(other, Self::Symbol(o) if s == o),
+            Self::Decimal128(s) => matches!(other, Self::Decimal128(o) if s == o),
+            Self::DbPointer(s) => matches!(other, Self::DbPointer(o) if s == o),
+            Self::Null => matches!(other, Self::Null),
+            Self::Undefined => matches!(other, Self::Undefined),
+            Self::MaxKey => matches!(other, Self::MaxKey),
+            Self::MinKey => matches!(other, Self::MinKey),
         }
     }
 }
@@ -141,7 +186,7 @@ impl Display for Bson {
                                 let new_indent = indent + 2;
                                 write!(fmt, "{bson:#new_indent$}")?;
                             }
-                            Bson::Document(ref doc) => {
+                            Bson::Document(doc) => {
                                 let new_indent = indent + 2;
                                 write!(fmt, "{doc:#new_indent$}")?;
                             }
@@ -335,6 +380,21 @@ where
     }
 }
 
+impl<T: Into<Bson>, S> From<HashSet<T, S>> for Bson {
+    fn from(s: HashSet<T, S>) -> Bson {
+        Bson::from_iter(s)
+    }
+}
+
+impl<T, const N: usize> From<[T; N]> for Bson
+where
+    T: Into<Bson>,
+{
+    fn from(value: [T; N]) -> Self {
+        Bson::Array(value.into_iter().map(|v| v.into()).collect())
+    }
+}
+
 impl<T> From<&[T]> for Bson
 where
     T: Clone + Into<Bson>,
@@ -360,15 +420,27 @@ impl<T: Into<Bson>> ::std::iter::FromIterator<T> for Bson {
     }
 }
 
+impl From<i64> for Bson {
+    fn from(a: i64) -> Bson {
+        Bson::Int64(a)
+    }
+}
+
 impl From<i32> for Bson {
     fn from(a: i32) -> Bson {
         Bson::Int32(a)
     }
 }
 
-impl From<i64> for Bson {
-    fn from(a: i64) -> Bson {
-        Bson::Int64(a)
+impl From<i16> for Bson {
+    fn from(value: i16) -> Self {
+        Bson::Int32(value.into())
+    }
+}
+
+impl From<i8> for Bson {
+    fn from(value: i8) -> Self {
+        Bson::Int32(value.into())
     }
 }
 
@@ -381,6 +453,32 @@ impl From<u32> for Bson {
         }
     }
 }
+
+impl From<u16> for Bson {
+    fn from(value: u16) -> Self {
+        Bson::Int32(value.into())
+    }
+}
+
+// From<u8> for Bson would cause the From<[u8; 12]> impl and the generic From<[T; N]> impl to
+// overlap.
+// TODO RUST-2317: remove the overspecialized From<[u8; 12]> impl.
+
+// NonZero<T> is bounded by T: ZeroablePrimitive, and ZeroablePrimitive is unstable so we can't just
+// write a generic impl :(
+macro_rules! from_nonzero {
+    ($($t:ty),+) => {
+        $(
+            impl From<NonZero<$t>> for Bson {
+                fn from(value: NonZero<$t>) -> Self {
+                    Bson::from(value.get())
+                }
+            }
+        )+
+    };
+}
+
+from_nonzero!(i64, i32, i16, i8, u32, u16);
 
 impl From<[u8; 12]> for Bson {
     fn from(a: [u8; 12]) -> Bson {
@@ -395,7 +493,6 @@ impl From<oid::ObjectId> for Bson {
 }
 
 #[cfg(feature = "time-0_3")]
-#[cfg_attr(docsrs, doc(cfg(feature = "time-0_3")))]
 impl From<time::OffsetDateTime> for Bson {
     fn from(a: time::OffsetDateTime) -> Bson {
         Bson::DateTime(crate::DateTime::from(a))
@@ -403,15 +500,27 @@ impl From<time::OffsetDateTime> for Bson {
 }
 
 #[cfg(feature = "chrono-0_4")]
-#[cfg_attr(docsrs, doc(cfg(feature = "chrono-0_4")))]
 impl<T: chrono::TimeZone> From<chrono::DateTime<T>> for Bson {
     fn from(a: chrono::DateTime<T>) -> Bson {
         Bson::DateTime(crate::DateTime::from(a))
     }
 }
 
+#[cfg(feature = "jiff-0_2")]
+impl From<jiff::Timestamp> for Bson {
+    fn from(a: jiff::Timestamp) -> Bson {
+        Bson::DateTime(crate::DateTime::from(a))
+    }
+}
+
+#[cfg(feature = "jiff-1")]
+impl From<jiff_1::Timestamp> for Bson {
+    fn from(a: jiff_1::Timestamp) -> Bson {
+        Bson::DateTime(crate::DateTime::from(a))
+    }
+}
+
 #[cfg(feature = "uuid-1")]
-#[cfg_attr(docsrs, doc(cfg(feature = "uuid-1")))]
 impl From<uuid::Uuid> for Bson {
     fn from(uuid: uuid::Uuid) -> Self {
         Bson::Binary(uuid.into())
@@ -596,11 +705,19 @@ impl Bson {
             return Bson::Document(doc);
         }
 
-        let mut keys: Vec<_> = doc.keys().map(|s| s.as_str()).collect();
-        keys.sort_unstable();
+        let keys: Vec<_> = doc.keys().map(|s| s.as_str()).collect();
 
-        match keys.as_slice() {
-            ["$oid"] => {
+        if keys.as_slice() == ["$numberDecimalBytes"] {
+            if let Ok(bytes) = doc.get_binary_generic("$numberDecimalBytes") {
+                if let Ok(b) = bytes.clone().try_into() {
+                    return Bson::Decimal128(Decimal128 { bytes: b });
+                }
+            }
+        }
+
+        use crate::extjson::models::ObjectType;
+        match ObjectType::from_keys(keys.as_slice()) {
+            ObjectType::ObjectId => {
                 if let Ok(oid) = doc.get_str("$oid") {
                     if let Ok(oid) = crate::oid::ObjectId::parse_str(oid) {
                         return Bson::ObjectId(oid);
@@ -608,13 +725,13 @@ impl Bson {
                 }
             }
 
-            ["$symbol"] => {
+            ObjectType::Symbol => {
                 if let Ok(symbol) = doc.get_str("$symbol") {
                     return Bson::Symbol(symbol.into());
                 }
             }
 
-            ["$numberInt"] => {
+            ObjectType::Int32 => {
                 if let Ok(i) = doc.get_str("$numberInt") {
                     if let Ok(i) = i.parse() {
                         return Bson::Int32(i);
@@ -622,7 +739,7 @@ impl Bson {
                 }
             }
 
-            ["$numberLong"] => {
+            ObjectType::Int64 => {
                 if let Ok(i) = doc.get_str("$numberLong") {
                     if let Ok(i) = i.parse() {
                         return Bson::Int64(i);
@@ -630,7 +747,7 @@ impl Bson {
                 }
             }
 
-            ["$numberDouble"] => match doc.get_str("$numberDouble") {
+            ObjectType::Double => match doc.get_str("$numberDouble") {
                 Ok("Infinity") => return Bson::Double(f64::INFINITY),
                 Ok("-Infinity") => return Bson::Double(f64::NEG_INFINITY),
                 Ok("NaN") => return Bson::Double(f64::NAN),
@@ -642,7 +759,7 @@ impl Bson {
                 _ => {}
             },
 
-            ["$numberDecimal"] => {
+            ObjectType::Decimal128 => {
                 if let Ok(d) = doc.get_str("$numberDecimal") {
                     if let Ok(d) = d.parse() {
                         return Bson::Decimal128(d);
@@ -650,27 +767,19 @@ impl Bson {
                 }
             }
 
-            ["$numberDecimalBytes"] => {
-                if let Ok(bytes) = doc.get_binary_generic("$numberDecimalBytes") {
-                    if let Ok(b) = bytes.clone().try_into() {
-                        return Bson::Decimal128(Decimal128 { bytes: b });
-                    }
-                }
-            }
-
-            ["$binary"] => {
+            ObjectType::Binary => {
                 if let Some(binary) = Binary::from_extended_doc(&doc) {
                     return Bson::Binary(binary);
                 }
             }
 
-            ["$code"] => {
+            ObjectType::JavaScriptCode => {
                 if let Ok(code) = doc.get_str("$code") {
                     return Bson::JavaScriptCode(code.into());
                 }
             }
 
-            ["$code", "$scope"] => {
+            ObjectType::JavaScriptCodeWithScope => {
                 if let Ok(code) = doc.get_str("$code") {
                     if let Ok(scope) = doc.get_document("$scope") {
                         return Bson::JavaScriptCodeWithScope(JavaScriptCodeWithScope {
@@ -681,7 +790,7 @@ impl Bson {
                 }
             }
 
-            ["$timestamp"] => {
+            ObjectType::Timestamp => {
                 if let Ok(timestamp) = doc.get_document("$timestamp") {
                     if let Ok(t) = timestamp.get_i32("t") {
                         if let Ok(i) = timestamp.get_i32("i") {
@@ -706,7 +815,7 @@ impl Bson {
                 }
             }
 
-            ["$regularExpression"] => {
+            ObjectType::RegularExpression => {
                 if let Ok(regex) = doc.get_document("$regularExpression") {
                     if let Ok(pattern) = regex.get_str("pattern") {
                         if let Ok(options) = regex.get_str("options") {
@@ -718,7 +827,7 @@ impl Bson {
                 }
             }
 
-            ["$dbPointer"] => {
+            ObjectType::DbPointer => {
                 if let Ok(db_pointer) = doc.get_document("$dbPointer") {
                     if let Ok(ns) = db_pointer.get_str("$ref") {
                         if let Ok(id) = db_pointer.get_object_id("$id") {
@@ -731,7 +840,7 @@ impl Bson {
                 }
             }
 
-            ["$date"] => {
+            ObjectType::DateTime => {
                 if let Ok(date) = doc.get_i64("$date") {
                     return Bson::DateTime(crate::DateTime::from_millis(date));
                 }
@@ -743,7 +852,7 @@ impl Bson {
                 }
             }
 
-            ["$minKey"] => {
+            ObjectType::MinKey => {
                 let min_key = doc.get("$minKey");
 
                 if min_key == Some(&Bson::Int32(1)) || min_key == Some(&Bson::Int64(1)) {
@@ -751,7 +860,7 @@ impl Bson {
                 }
             }
 
-            ["$maxKey"] => {
+            ObjectType::MaxKey => {
                 let max_key = doc.get("$maxKey");
 
                 if max_key == Some(&Bson::Int32(1)) || max_key == Some(&Bson::Int64(1)) {
@@ -759,13 +868,24 @@ impl Bson {
                 }
             }
 
-            ["$undefined"] => {
+            ObjectType::Undefined => {
                 if doc.get("$undefined") == Some(&Bson::Boolean(true)) {
                     return Bson::Undefined;
                 }
             }
 
-            _ => {}
+            ObjectType::Uuid => {
+                if let Ok(uuid_str) = doc.get_str("$uuid") {
+                    if let Ok(uuid) = uuid::Uuid::parse_str(uuid_str) {
+                        return Bson::Binary(crate::Binary {
+                            subtype: crate::spec::BinarySubtype::Uuid,
+                            bytes: uuid.as_bytes().to_vec(),
+                        });
+                    }
+                }
+            }
+
+            ObjectType::Document => {}
         };
 
         Bson::Document(
@@ -785,7 +905,7 @@ impl Bson {
     /// Method for converting a given [`Bson`] value to a [`serde::de::Unexpected`] for error
     /// reporting.
     #[cfg(feature = "serde")]
-    pub(crate) fn as_unexpected(&self) -> serde::de::Unexpected {
+    pub(crate) fn as_unexpected(&self) -> serde::de::Unexpected<'_> {
         use serde::de::Unexpected;
         match self {
             Bson::Array(_) => Unexpected::Seq,
@@ -811,6 +931,53 @@ impl Bson {
             Bson::Decimal128(_) => Unexpected::Other("decimal128"),
         }
     }
+
+    pub(crate) fn append_to(&self, buf: &mut Vec<u8>) -> crate::error::Result<()> {
+        match self {
+            Self::Int32(val) => RawBsonRef::Int32(*val).append_to(buf),
+            Self::Int64(val) => RawBsonRef::Int64(*val).append_to(buf),
+            Self::Double(val) => RawBsonRef::Double(*val).append_to(buf),
+            Self::Binary(bin) => RawBsonRef::Binary(crate::RawBinaryRef {
+                subtype: bin.subtype,
+                bytes: &bin.bytes,
+            })
+            .append_to(buf),
+            Self::String(s) => RawBsonRef::String(s).append_to(buf),
+            Self::Array(arr) => array_append_to(arr, buf)?,
+            Self::Document(doc) => doc.append_to(buf)?,
+            Self::Boolean(b) => RawBsonRef::Boolean(*b).append_to(buf),
+            Self::RegularExpression(re) => RawBsonRef::RegularExpression(crate::RawRegexRef {
+                pattern: &re.pattern,
+                options: &re.options,
+            })
+            .append_to(buf),
+            Self::JavaScriptCode(js) => RawBsonRef::JavaScriptCode(js).append_to(buf),
+            Self::JavaScriptCodeWithScope(cws) => cws.append_to(buf)?,
+            Self::Timestamp(ts) => RawBsonRef::Timestamp(*ts).append_to(buf),
+            Self::ObjectId(oid) => RawBsonRef::ObjectId(*oid).append_to(buf),
+            Self::DateTime(dt) => RawBsonRef::DateTime(*dt).append_to(buf),
+            Self::Symbol(s) => RawBsonRef::Symbol(s).append_to(buf),
+            Self::Decimal128(d) => RawBsonRef::Decimal128(*d).append_to(buf),
+            Self::DbPointer(dbp) => {
+                RawBsonRef::String(&dbp.namespace).append_to(buf);
+                RawBsonRef::ObjectId(dbp.id).append_to(buf);
+            }
+            Self::Null | Self::Undefined | Self::MinKey | Self::MaxKey => {}
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn array_append_to(arr: &Array, buf: &mut Vec<u8>) -> crate::error::Result<()> {
+    let mut writer = DocWriter::open(buf);
+    for (ix, v) in arr.iter().enumerate() {
+        writer.append_key(
+            v.element_type(),
+            &crate::raw::CString::from_string_unchecked(ix.to_string()),
+        );
+        v.append_to(writer.buffer())?;
+    }
+    Ok(())
 }
 
 /// Value helpers
@@ -970,7 +1137,7 @@ impl Bson {
     /// If `self` is [`DbPointer`](Bson::DbPointer), return its value.  Returns [`None`] otherwise.
     pub fn as_db_pointer(&self) -> Option<&DbPointer> {
         match self {
-            Bson::DbPointer(ref db_pointer) => Some(db_pointer),
+            Bson::DbPointer(db_pointer) => Some(db_pointer),
             _ => None,
         }
     }
@@ -978,6 +1145,7 @@ impl Bson {
 
 /// Represents a BSON timestamp value.
 #[derive(Debug, Eq, Ord, PartialEq, PartialOrd, Clone, Copy, Hash)]
+#[cfg_attr(feature = "facet-unstable", derive(facet::Facet), facet(opaque = opaque::TimestampAdapter))]
 pub struct Timestamp {
     /// The number of seconds since the Unix epoch.
     pub time: u32,
@@ -1011,10 +1179,16 @@ impl Timestamp {
             time: u32::from_le_bytes(time_bytes),
         }
     }
+
+    pub(crate) fn parse(bytes: &[u8]) -> Result<Self> {
+        let bytes: [u8; 8] = bytes.try_into().map_err(Error::malformed_bytes)?;
+        Ok(Self::from_le_bytes(bytes))
+    }
 }
 
 /// Represents a BSON regular expression value.
 #[derive(Debug, Clone, Eq, PartialEq, Hash)]
+#[cfg_attr(feature = "facet-unstable", derive(facet::Facet), facet(opaque = opaque::RegexAdapter))]
 pub struct Regex {
     /// The regex pattern to match.
     pub pattern: CString,
@@ -1030,7 +1204,7 @@ pub struct Regex {
 }
 
 impl Regex {
-    #[cfg(any(test, feature = "serde"))]
+    #[cfg(any(test, feature = "serde", feature = "facet-unstable"))]
     pub(crate) fn from_strings(
         pattern: impl AsRef<str>,
         options: impl AsRef<str>,
@@ -1053,12 +1227,25 @@ impl Display for Regex {
 
 /// Represents a BSON code with scope value.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "facet-unstable", derive(facet::Facet), facet(opaque = opaque::JavaScriptCodeWithScopeAdapter))]
 pub struct JavaScriptCodeWithScope {
     /// The JavaScript code.
     pub code: String,
 
     /// The scope document containing variable bindings.
     pub scope: Document,
+}
+
+impl JavaScriptCodeWithScope {
+    pub(crate) fn append_to(&self, buf: &mut Vec<u8>) -> crate::error::Result<()> {
+        let start = buf.len();
+        buf.extend(0i32.to_le_bytes()); // placeholder
+        RawBsonRef::String(&self.code).append_to(buf);
+        self.scope.append_to(buf)?;
+        let len: i32 = (buf.len() - start) as i32;
+        buf[start..start + 4].copy_from_slice(&len.to_le_bytes());
+        Ok(())
+    }
 }
 
 impl Display for JavaScriptCodeWithScope {
@@ -1069,6 +1256,7 @@ impl Display for JavaScriptCodeWithScope {
 
 /// Represents a DBPointer. (Deprecated)
 #[derive(Debug, Clone, Hash, PartialEq, Eq)]
+#[cfg_attr(feature = "facet-unstable", derive(facet::Facet), facet(opaque = opaque::DbPointerAdapter))]
 pub struct DbPointer {
     pub(crate) namespace: String,
     pub(crate) id: oid::ObjectId,

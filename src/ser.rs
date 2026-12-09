@@ -21,7 +21,7 @@
 
 //! Serializer
 
-mod raw;
+pub(crate) mod raw;
 mod serde;
 
 pub use self::serde::Serializer;
@@ -30,10 +30,10 @@ pub use self::serde::Serializer;
 use ::serde::{ser::Error as SerdeError, Serialize};
 
 use crate::{
+    RawDocumentBuf,
     bson::{Bson, Document},
     error::{Error, Result},
     ser::serde::SerializerOptions,
-    RawDocumentBuf,
 };
 
 /// Encode a `T` Serializable into a [`Bson`] value.
@@ -89,16 +89,35 @@ pub fn serialize_to_vec<T>(value: &T) -> Result<Vec<u8>>
 where
     T: Serialize,
 {
-    let mut serializer = raw::Serializer::new();
-    #[cfg(feature = "serde_path_to_error")]
-    {
-        serde_path_to_error::serialize(value, &mut serializer).map_err(Error::with_path)?;
+    let mut bytes = Vec::new();
+    serialize_to_buffer(value, &mut bytes)?;
+    Ok(bytes)
+}
+
+/// Serialize the given `T` as a BSON byte vector into the provided byte buffer.
+/// This allows reusing the same buffer for multiple serializations.  If serialization fails, the
+/// buffer is restored to its original length.
+#[inline]
+pub fn serialize_to_buffer<T>(value: &T, buffer: &mut Vec<u8>) -> Result<()>
+where
+    T: Serialize + ?Sized,
+{
+    let start = buffer.len();
+    let result = {
+        let mut serializer = raw::RawSerializer::new(&mut *buffer);
+        #[cfg(feature = "serde_path_to_error")]
+        {
+            serde_path_to_error::serialize(value, &mut serializer).map_err(Error::with_path)
+        }
+        #[cfg(not(feature = "serde_path_to_error"))]
+        {
+            value.serialize(&mut serializer).map_err(Error::from)
+        }
+    };
+    if result.is_err() {
+        buffer.truncate(start);
     }
-    #[cfg(not(feature = "serde_path_to_error"))]
-    {
-        value.serialize(&mut serializer)?;
-    }
-    Ok(serializer.into_vec())
+    result
 }
 
 /// Serialize the given `T` as a [`RawDocumentBuf`].
@@ -123,5 +142,5 @@ pub fn serialize_to_raw_document_buf<T>(value: &T) -> Result<RawDocumentBuf>
 where
     T: Serialize,
 {
-    RawDocumentBuf::decode_from_bytes(serialize_to_vec(value)?).map_err(Error::custom)
+    RawDocumentBuf::from_bytes(serialize_to_vec(value)?).map_err(Error::custom)
 }

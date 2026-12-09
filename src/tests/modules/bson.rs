@@ -1,15 +1,10 @@
 use std::{
+    collections::HashSet,
     convert::TryFrom,
     time::{Duration, SystemTime},
 };
 
 use crate::{
-    base64,
-    cstr,
-    doc,
-    oid::ObjectId,
-    spec::BinarySubtype,
-    tests::LOCK,
     Binary,
     Bson,
     DateTime,
@@ -17,6 +12,11 @@ use crate::{
     JavaScriptCodeWithScope,
     Regex,
     Timestamp,
+    base64,
+    cstr,
+    oid::ObjectId,
+    spec::BinarySubtype,
+    tests::LOCK,
 };
 
 #[test]
@@ -53,6 +53,37 @@ fn to_json() {
     let alphanumeric = obj.get("alphanumeric").unwrap();
     assert!(alphanumeric.is_string());
     assert_eq!(alphanumeric.as_str().unwrap(), "bar");
+}
+
+#[test]
+#[cfg(feature = "serde_json-1")]
+fn canonical_extjson_subnormal_double() {
+    let _guard = LOCK.run_concurrently();
+
+    // Subnormal doubles are neither zero nor "normal" in the IEEE 754 sense; they still need the
+    // `$numberDouble` wrapper in canonical extended JSON.
+    for value in [
+        f64::from_bits(1),
+        -f64::from_bits(1),
+        f64::MIN_POSITIVE / 2.0,
+        -f64::MIN_POSITIVE / 2.0,
+    ] {
+        assert!(value.is_subnormal());
+
+        let json = Bson::Double(value).into_canonical_extjson();
+        assert_eq!(
+            json,
+            serde_json::json!({ "$numberDouble": value.to_string() })
+        );
+        assert_eq!(Bson::try_from(json).unwrap(), Bson::Double(value));
+
+        // A document field goes through the same conversion.
+        let doc = Bson::Document(crate::doc! { "d": value }).into_canonical_extjson();
+        assert_eq!(
+            doc,
+            serde_json::json!({ "d": { "$numberDouble": value.to_string() } })
+        );
+    }
 }
 
 #[test]
@@ -173,7 +204,7 @@ fn from_impls() {
         Bson::from(vec![1, 2, 3]),
         Bson::Array(vec![Bson::Int32(1), Bson::Int32(2), Bson::Int32(3)])
     );
-    #[cfg(feature = "serde")]
+    #[cfg(all(feature = "serde", feature = "serde_json-1"))]
     assert_eq!(
         Bson::try_from(serde_json::json!({"_id": {"$oid": oid.to_hex()}, "name": ["bson-rs"]}))
             .unwrap(),
@@ -206,7 +237,7 @@ fn from_impls() {
     assert_eq!(doc! {"x": Some(4)}, doc! {"x": 4});
     assert_eq!(doc! {"x": None::<i32>}, doc! {"x": Bson::Null});
 
-    #[cfg(feature = "serde")]
+    #[cfg(all(feature = "serde", feature = "serde_json-1"))]
     {
         let db_pointer = Bson::try_from(serde_json::json!({
             "$dbPointer": {
@@ -274,6 +305,24 @@ fn from_external_datetime() {
         let from_chrono = DateTime::from(now);
         assert_millisecond_precision(from_chrono);
     }
+    #[cfg(feature = "jiff-0_2")]
+    {
+        let now = jiff::Timestamp::now();
+        let bson = Bson::from(now);
+        assert_millisecond_precision(bson.as_datetime().unwrap().to_owned());
+
+        let from_jiff = DateTime::from(now);
+        assert_millisecond_precision(from_jiff);
+    }
+    #[cfg(feature = "jiff-1")]
+    {
+        let now = jiff_1::Timestamp::now();
+        let bson = Bson::from(now);
+        assert_millisecond_precision(bson.as_datetime().unwrap().to_owned());
+
+        let from_jiff = DateTime::from(now);
+        assert_millisecond_precision(from_jiff);
+    }
 
     let no_subsec_millis = datetime!(2014-11-28 12:00:09 UTC);
     let dt = DateTime::from_time_0_3(no_subsec_millis);
@@ -290,6 +339,28 @@ fn from_external_datetime() {
     {
         let no_subsec_millis: chrono::DateTime<chrono::Utc> =
             "2014-11-28T12:00:09Z".parse().unwrap();
+        let dt = DateTime::from(no_subsec_millis);
+        assert_millisecond_precision(dt);
+        assert_subsec_millis(dt, 0);
+
+        let bson = Bson::from(dt);
+        assert_millisecond_precision(bson.as_datetime().unwrap().to_owned());
+        assert_subsec_millis(bson.as_datetime().unwrap().to_owned(), 0);
+    }
+    #[cfg(feature = "jiff-0_2")]
+    {
+        let no_subsec_millis: jiff::Timestamp = "2014-11-28T12:00:09Z".parse().unwrap();
+        let dt = DateTime::from(no_subsec_millis);
+        assert_millisecond_precision(dt);
+        assert_subsec_millis(dt, 0);
+
+        let bson = Bson::from(dt);
+        assert_millisecond_precision(bson.as_datetime().unwrap().to_owned());
+        assert_subsec_millis(bson.as_datetime().unwrap().to_owned(), 0);
+    }
+    #[cfg(feature = "jiff-1")]
+    {
+        let no_subsec_millis: jiff_1::Timestamp = "2014-11-28T12:00:09Z".parse().unwrap();
         let dt = DateTime::from(no_subsec_millis);
         assert_millisecond_precision(dt);
         assert_subsec_millis(dt, 0);
@@ -324,6 +395,28 @@ fn from_external_datetime() {
             assert_subsec_millis(dt, 123);
 
             let bson = Bson::from(chrono_dt);
+            assert_millisecond_precision(bson.as_datetime().unwrap().to_owned());
+            assert_subsec_millis(bson.as_datetime().unwrap().to_owned(), 123);
+        }
+        #[cfg(feature = "jiff-0_2")]
+        {
+            let jiff_ts: jiff::Timestamp = s.parse().unwrap();
+            let dt = DateTime::from(jiff_ts);
+            assert_millisecond_precision(dt);
+            assert_subsec_millis(dt, 123);
+
+            let bson = Bson::from(jiff_ts);
+            assert_millisecond_precision(bson.as_datetime().unwrap().to_owned());
+            assert_subsec_millis(bson.as_datetime().unwrap().to_owned(), 123);
+        }
+        #[cfg(feature = "jiff-1")]
+        {
+            let jiff_ts: jiff_1::Timestamp = s.parse().unwrap();
+            let dt = DateTime::from(jiff_ts);
+            assert_millisecond_precision(dt);
+            assert_subsec_millis(dt, 123);
+
+            let bson = Bson::from(jiff_ts);
             assert_millisecond_precision(bson.as_datetime().unwrap().to_owned());
             assert_subsec_millis(bson.as_datetime().unwrap().to_owned(), 123);
         }
@@ -372,6 +465,79 @@ fn from_external_datetime() {
 
         let bdt = DateTime::MIN;
         assert_eq!(bdt.to_chrono(), chrono::DateTime::<Utc>::MIN_UTC);
+    }
+    #[cfg(feature = "jiff-0_2")]
+    {
+        let bdt = DateTime::from(jiff::Timestamp::MAX);
+        assert_eq!(
+            bdt.to_jiff().as_millisecond(),
+            jiff::Timestamp::MAX.as_millisecond()
+        );
+
+        let bdt = DateTime::from(jiff::Timestamp::MIN);
+        assert_eq!(
+            bdt.to_jiff().as_millisecond(),
+            jiff::Timestamp::MIN.as_millisecond()
+        );
+
+        let bdt = DateTime::MAX;
+        assert_eq!(bdt.to_jiff(), jiff::Timestamp::MAX);
+
+        let bdt = DateTime::MIN;
+        assert_eq!(bdt.to_jiff(), jiff::Timestamp::MIN);
+    }
+    #[cfg(feature = "jiff-1")]
+    {
+        let bdt = DateTime::from(jiff_1::Timestamp::MAX);
+        assert_eq!(
+            bdt.to_jiff_1().as_millisecond(),
+            jiff_1::Timestamp::MAX.as_millisecond()
+        );
+
+        let bdt = DateTime::from(jiff_1::Timestamp::MIN);
+        assert_eq!(
+            bdt.to_jiff_1().as_millisecond(),
+            jiff_1::Timestamp::MIN.as_millisecond()
+        );
+
+        let bdt = DateTime::MAX;
+        assert_eq!(bdt.to_jiff_1(), jiff_1::Timestamp::MAX);
+
+        let bdt = DateTime::MIN;
+        assert_eq!(bdt.to_jiff_1(), jiff_1::Timestamp::MIN);
+
+        // jiff 0.2 saturates this to `Timestamp::MAX`: it rejects milliseconds in the last second
+        // of its range, jiff 1 accepts them.
+        let bdt = DateTime::from_millis(253_402_207_200_500);
+        assert_eq!(bdt.to_jiff_1().as_millisecond(), 253_402_207_200_500);
+    }
+}
+
+#[test]
+#[cfg(feature = "jiff-1")]
+fn jiff_1_pre_epoch_sub_millisecond() {
+    for (s, millis) in [
+        ("1969-12-31T23:59:59.9995Z", 0),
+        ("1969-12-31T23:59:58.7654321Z", -1234),
+        ("1960-01-01T00:00:00.000000001Z", -315_619_199_999),
+        ("1970-01-01T00:00:00.0009Z", 0),
+        ("2014-11-28T12:00:09.123999Z", 1_417_176_009_123),
+    ] {
+        let ts: jiff_1::Timestamp = s.parse().unwrap();
+        let dt = DateTime::from_jiff_1(ts);
+        assert_eq!(dt.timestamp_millis(), millis, "{s}");
+        assert_eq!(dt.to_jiff_1().as_millisecond(), millis, "{s}");
+
+        #[cfg(feature = "jiff-0_2")]
+        {
+            let ts_0_2: jiff::Timestamp = s.parse().unwrap();
+            assert_eq!(DateTime::from_jiff(ts_0_2), dt, "{s}");
+            assert_eq!(
+                dt.to_jiff().as_nanosecond(),
+                dt.to_jiff_1().as_nanosecond(),
+                "{s}"
+            );
+        }
     }
 }
 
@@ -506,4 +672,45 @@ fn test_hashable() {
     assert_eq!(map.remove(&Bson::Null), Some(2));
 
     assert!(map.is_empty());
+}
+
+#[test]
+fn test_hash_set_to_bson() {
+    let mut set1 = HashSet::new();
+    let mut set2 = HashSet::new();
+
+    set1.insert(1);
+    set1.insert(2);
+    set1.insert(3);
+    set2.insert(&1);
+    set2.insert(&2);
+    set2.insert(&3);
+
+    let d1 = doc! {
+        "foo": set1,
+    };
+    let d2 = doc! {
+        "foo": set2,
+    };
+    let a1: Vec<_> = d1
+        .get_array("foo")
+        .unwrap()
+        .iter()
+        .map(|v| v.as_i32().unwrap())
+        .collect();
+    let a2: Vec<_> = d2
+        .get_array("foo")
+        .unwrap()
+        .iter()
+        .map(|v| v.as_i32().unwrap())
+        .collect();
+
+    assert_eq!(a1.len(), 3);
+    assert_eq!(a2.len(), 3);
+    assert!(a1.contains(&1));
+    assert!(a1.contains(&2));
+    assert!(a1.contains(&3));
+    assert!(a2.contains(&1));
+    assert!(a2.contains(&2));
+    assert!(a2.contains(&3));
 }

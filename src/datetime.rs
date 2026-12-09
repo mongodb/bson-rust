@@ -10,11 +10,6 @@ use std::{
 
 #[cfg(feature = "chrono-0_4")]
 use chrono::{LocalResult, TimeZone, Utc};
-#[cfg(all(
-    feature = "serde_with-3",
-    any(feature = "chrono-0_4", feature = "time-0_3")
-))]
-use serde::{Deserialize, Deserializer, Serialize};
 use time::format_description::well_known::Rfc3339;
 
 pub use crate::datetime::builder::DateTimeBuilder;
@@ -59,6 +54,8 @@ use crate::error::{Error, Result};
 ///
 /// e.g.
 /// ```rust
+/// # #[cfg(all(feature = "serde", feature = "chrono-0_4"))]
+/// # {
 /// use serde::{Serialize, Deserialize};
 ///
 /// #[derive(Serialize, Deserialize)]
@@ -70,11 +67,10 @@ use crate::error::{Error, Result};
 ///     chrono_datetime: chrono::DateTime<chrono::Utc>,
 /// }
 ///
-/// # fn main() -> bson::error::Result<()> {
 /// let f = Foo { date_time: bson::DateTime::now(), chrono_datetime: chrono::Utc::now() };
 /// println!("{:?}", bson::serialize_to_document(&f)?);
-/// # Ok(())
 /// # }
+/// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 /// Produces the following output:
 /// ```js
@@ -86,6 +82,8 @@ use crate::error::{Error, Result};
 ///
 /// e.g.
 /// ```rust
+/// # #[cfg(all(feature = "serde", feature = "chrono-0_4"))]
+/// # {
 /// # use serde::Serialize;
 /// # #[derive(Serialize)]
 /// # struct Foo {
@@ -95,11 +93,10 @@ use crate::error::{Error, Result};
 /// #   // serializes as an RFC 3339 / ISO-8601 string.
 /// #   chrono_datetime: chrono::DateTime<chrono::Utc>,
 /// # }
-/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// let f = Foo { date_time: bson::DateTime::now(), chrono_datetime: chrono::Utc::now() };
 /// println!("{}", serde_json::to_string(&f)?);
-/// # Ok(())
 /// # }
+/// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 /// Produces the following output:
 /// ```js
@@ -108,7 +105,7 @@ use crate::error::{Error, Result};
 ///
 /// ### `serde_helpers`
 /// The `bson` crate provides a number of useful helpers for serializing and deserializing
-/// various datetime types to and from different formats using the [`serde_with`](https://docs.rs/serde_with/1.11.0/serde_with/)
+/// various datetime types to and from different formats using the [`serde_with`](https://docs.rs/serde_with/latest/serde_with/)
 /// crate.
 ///
 /// > **Note:** All helpers in this module require use of the [`#[serde_as]`](https://docs.rs/serde_with/latest/serde_with/attr.serde_as.html)
@@ -149,7 +146,7 @@ use crate::error::{Error, Result};
 /// }
 /// # }
 /// ```
-/// The main benefit of using the [`serde_with`](https://docs.rs/serde_with/1.11.0/serde_with/) crate
+/// The main benefit of using the [`serde_with`](https://docs.rs/serde_with/latest/serde_with/) crate
 /// is that it can handle nested [`chrono::DateTime`] values (e.g. in [`Option`] or [`Vec`]).
 /// ```
 /// # #[cfg(all(feature = "chrono-0_4", feature = "serde_with-3"))]
@@ -188,6 +185,7 @@ use crate::error::{Error, Result};
 /// range, which enables the
 /// [`large-dates` feature for `time`](https://docs.rs/time/latest/time/#feature-flags).
 #[derive(Eq, PartialEq, Ord, PartialOrd, Hash, Copy, Clone)]
+#[cfg_attr(feature = "facet-unstable", derive(facet::Facet), facet(opaque = crate::facet::opaque::DateTimeAdapter))]
 pub struct DateTime(i64);
 
 impl crate::DateTime {
@@ -203,6 +201,13 @@ impl crate::DateTime {
         Self(date)
     }
 
+    pub(crate) fn parse(bytes: &[u8]) -> crate::error::Result<Self> {
+        let arr: [u8; 8] = bytes
+            .try_into()
+            .map_err(|e: std::array::TryFromSliceError| crate::error::Error::malformed_bytes(e))?;
+        Ok(Self::from_millis(i64::from_le_bytes(arr)))
+    }
+
     /// Returns a [`DateTime`] which corresponds to the current date and time.
     pub fn now() -> DateTime {
         Self::from_system_time(SystemTime::now())
@@ -211,9 +216,22 @@ impl crate::DateTime {
     /// Convert the given [`chrono::DateTime`] into a [`bson::DateTime`](DateTime), truncating it to
     /// millisecond precision.
     #[cfg(feature = "chrono-0_4")]
-    #[cfg_attr(docsrs, doc(cfg(feature = "chrono-0_4")))]
     pub fn from_chrono<T: chrono::TimeZone>(dt: chrono::DateTime<T>) -> Self {
         Self::from_millis(dt.timestamp_millis())
+    }
+
+    /// Convert the given [`jiff::Timestamp`] into a [`bson::DateTime`](DateTime), truncating it to
+    /// millisecond precision.
+    #[cfg(feature = "jiff-0_2")]
+    pub fn from_jiff(ts: jiff::Timestamp) -> Self {
+        Self::from_millis(ts.as_millisecond())
+    }
+
+    /// Convert the given [`jiff_1::Timestamp`] into a [`bson::DateTime`](DateTime), truncating it
+    /// to millisecond precision.
+    #[cfg(feature = "jiff-1")]
+    pub fn from_jiff_1(ts: jiff_1::Timestamp) -> Self {
+        Self::from_millis(ts.as_millisecond())
     }
 
     /// Returns a builder used to construct a [`DateTime`] from a given year, month,
@@ -241,7 +259,6 @@ impl crate::DateTime {
     /// assert_eq!(chrono_big, chrono::DateTime::<chrono::Utc>::MAX_UTC)
     /// ```
     #[cfg(feature = "chrono-0_4")]
-    #[cfg_attr(docsrs, doc(cfg(feature = "chrono-0_4")))]
     pub fn to_chrono(self) -> chrono::DateTime<Utc> {
         match Utc.timestamp_millis_opt(self.0) {
             LocalResult::Single(dt) => dt,
@@ -253,6 +270,58 @@ impl crate::DateTime {
                 }
             }
         }
+    }
+
+    /// Convert this [`DateTime`] to a [`jiff::Timestamp`].
+    ///
+    /// Note: Not every BSON datetime can be represented as a [`jiff::Timestamp`]. For such dates,
+    /// [`jiff::Timestamp::MIN`] or [`jiff::Timestamp::MAX`] will be returned, whichever
+    /// is closer.
+    ///
+    /// ```
+    /// let bson_dt = bson::DateTime::now();
+    /// let jiff_ts = bson_dt.to_jiff();
+    /// assert_eq!(bson_dt.timestamp_millis(), jiff_ts.as_millisecond());
+    ///
+    /// let big = bson::DateTime::from_millis(i64::MAX);
+    /// let jiff_big = big.to_jiff();
+    /// assert_eq!(jiff_big, jiff::Timestamp::MAX)
+    /// ```
+    #[cfg(feature = "jiff-0_2")]
+    pub fn to_jiff(self) -> jiff::Timestamp {
+        jiff::Timestamp::from_millisecond(self.0).unwrap_or({
+            if self.0 < 0 {
+                jiff::Timestamp::MIN
+            } else {
+                jiff::Timestamp::MAX
+            }
+        })
+    }
+
+    /// Convert this [`DateTime`] to a [`jiff_1::Timestamp`].
+    ///
+    /// Note: Not every BSON datetime can be represented as a [`jiff_1::Timestamp`]. For such
+    /// dates, [`jiff_1::Timestamp::MIN`] or [`jiff_1::Timestamp::MAX`] will be returned, whichever
+    /// is closer.
+    ///
+    /// ```
+    /// let bson_dt = bson::DateTime::now();
+    /// let jiff_ts = bson_dt.to_jiff_1();
+    /// assert_eq!(bson_dt.timestamp_millis(), jiff_ts.as_millisecond());
+    ///
+    /// let big = bson::DateTime::from_millis(i64::MAX);
+    /// let jiff_big = big.to_jiff_1();
+    /// assert_eq!(jiff_big, jiff_1::Timestamp::MAX)
+    /// ```
+    #[cfg(feature = "jiff-1")]
+    pub fn to_jiff_1(self) -> jiff_1::Timestamp {
+        jiff_1::Timestamp::from_millisecond(self.0).unwrap_or({
+            if self.0 < 0 {
+                jiff_1::Timestamp::MIN
+            } else {
+                jiff_1::Timestamp::MAX
+            }
+        })
     }
 
     fn from_time_private(dt: time::OffsetDateTime) -> Self {
@@ -324,7 +393,6 @@ impl crate::DateTime {
     /// assert_eq!(time_big, time::PrimitiveDateTime::MIN.assume_utc())
     /// ```
     #[cfg(feature = "time-0_3")]
-    #[cfg_attr(docsrs, doc(cfg(feature = "time-0_3")))]
     pub fn to_time_0_3(self) -> time::OffsetDateTime {
         self.to_time_private()
     }
@@ -409,7 +477,7 @@ impl crate::DateTime {
         if earlier.0 > self.0 {
             return None;
         }
-        Some(Duration::from_millis((self.0 - earlier.0) as u64))
+        Some(Duration::from_millis(self.0.abs_diff(earlier.0)))
     }
 
     /// Returns the time elapsed since `earlier`, or a [`Duration`] of zero if the given `DateTime`
@@ -453,7 +521,6 @@ impl From<crate::DateTime> for SystemTime {
 }
 
 #[cfg(feature = "chrono-0_4")]
-#[cfg_attr(docsrs, doc(cfg(feature = "chrono-0_4")))]
 impl From<crate::DateTime> for chrono::DateTime<Utc> {
     fn from(bson_dt: DateTime) -> Self {
         bson_dt.to_chrono()
@@ -461,45 +528,41 @@ impl From<crate::DateTime> for chrono::DateTime<Utc> {
 }
 
 #[cfg(feature = "chrono-0_4")]
-#[cfg_attr(docsrs, doc(cfg(feature = "chrono-0_4")))]
 impl<T: chrono::TimeZone> From<chrono::DateTime<T>> for crate::DateTime {
     fn from(x: chrono::DateTime<T>) -> Self {
         Self::from_chrono(x)
     }
 }
 
-#[cfg(all(feature = "chrono-0_4", feature = "serde_with-3"))]
-#[cfg_attr(
-    docsrs,
-    doc(cfg(all(feature = "chrono-0_4", feature = "serde_with-3")))
-)]
-impl<'de> serde_with::DeserializeAs<'de, chrono::DateTime<Utc>> for crate::DateTime {
-    fn deserialize_as<D>(deserializer: D) -> std::result::Result<chrono::DateTime<Utc>, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let dt = DateTime::deserialize(deserializer)?;
-        Ok(dt.to_chrono())
+#[cfg(feature = "jiff-0_2")]
+impl From<crate::DateTime> for jiff::Timestamp {
+    fn from(bson_dt: DateTime) -> Self {
+        bson_dt.to_jiff()
     }
 }
 
-#[cfg(all(feature = "chrono-0_4", feature = "serde_with-3"))]
-#[cfg_attr(docsrs, doc(cfg(all(feature = "chrono-0_4", feature = "chrono-0_4"))))]
-impl serde_with::SerializeAs<chrono::DateTime<Utc>> for crate::DateTime {
-    fn serialize_as<S>(
-        source: &chrono::DateTime<Utc>,
-        serializer: S,
-    ) -> std::result::Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        let dt = DateTime::from_chrono(*source);
-        dt.serialize(serializer)
+#[cfg(feature = "jiff-0_2")]
+impl From<jiff::Timestamp> for crate::DateTime {
+    fn from(x: jiff::Timestamp) -> Self {
+        Self::from_jiff(x)
+    }
+}
+
+#[cfg(feature = "jiff-1")]
+impl From<crate::DateTime> for jiff_1::Timestamp {
+    fn from(bson_dt: DateTime) -> Self {
+        bson_dt.to_jiff_1()
+    }
+}
+
+#[cfg(feature = "jiff-1")]
+impl From<jiff_1::Timestamp> for crate::DateTime {
+    fn from(x: jiff_1::Timestamp) -> Self {
+        Self::from_jiff_1(x)
     }
 }
 
 #[cfg(feature = "time-0_3")]
-#[cfg_attr(docsrs, doc(cfg(feature = "time-0_3")))]
 impl From<crate::DateTime> for time::OffsetDateTime {
     fn from(bson_dt: DateTime) -> Self {
         bson_dt.to_time_0_3()
@@ -507,36 +570,8 @@ impl From<crate::DateTime> for time::OffsetDateTime {
 }
 
 #[cfg(feature = "time-0_3")]
-#[cfg_attr(docsrs, doc(cfg(feature = "time-0_3")))]
 impl From<time::OffsetDateTime> for crate::DateTime {
     fn from(x: time::OffsetDateTime) -> Self {
         Self::from_time_0_3(x)
-    }
-}
-
-#[cfg(all(feature = "time-0_3", feature = "serde_with-3"))]
-#[cfg_attr(docsrs, doc(cfg(all(feature = "time-0_3", feature = "serde_with-3"))))]
-impl<'de> serde_with::DeserializeAs<'de, time::OffsetDateTime> for crate::DateTime {
-    fn deserialize_as<D>(deserializer: D) -> std::result::Result<time::OffsetDateTime, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let dt = DateTime::deserialize(deserializer)?;
-        Ok(dt.to_time_0_3())
-    }
-}
-
-#[cfg(all(feature = "time-0_3", feature = "serde_with-3"))]
-#[cfg_attr(docsrs, doc(cfg(all(feature = "time-0_3", feature = "chrono-0_4"))))]
-impl serde_with::SerializeAs<time::OffsetDateTime> for crate::DateTime {
-    fn serialize_as<S>(
-        source: &time::OffsetDateTime,
-        serializer: S,
-    ) -> std::result::Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        let dt = DateTime::from_time_0_3(*source);
-        dt.serialize(serializer)
     }
 }
