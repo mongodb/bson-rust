@@ -169,6 +169,8 @@ mod direct {
             spec::BinarySubtype,
         };
 
+        check_value(5i32, ElementType::Int32);
+        check_value(true, ElementType::Boolean);
         check_value(1.5f64, ElementType::Double);
         check_value(-7i64, ElementType::Int64);
         check_value(String::from("hi"), ElementType::String);

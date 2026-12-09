@@ -364,51 +364,7 @@ impl<'a> FromElementBytes<'a, Direct> for &'a str {
     }
 }
 
-// i32
-
-impl IntoElementBytes<Direct> for i32 {
-    fn append_element_bytes(self, bytes: &mut Vec<u8>) -> Result<ElementType> {
-        RawBsonRef::Int32(self).append_element_bytes(bytes)
-    }
-}
-
-impl IntoElementBytes<Direct> for &i32 {
-    fn append_element_bytes(self, bytes: &mut Vec<u8>) -> Result<ElementType> {
-        RawBsonRef::Int32(*self).append_element_bytes(bytes)
-    }
-}
-
-impl<'a> FromElementBytes<'a, Direct> for i32 {
-    fn from_element_bytes(el_type: ElementType, bytes: &'a [u8]) -> Result<Self> {
-        parse_raw_value!(el_type, bytes, Int32)
-    }
-}
-
-impl FromElementBytesOwned<Direct> for i32 {}
-
-// bool
-
-impl IntoElementBytes<Direct> for bool {
-    fn append_element_bytes(self, bytes: &mut Vec<u8>) -> Result<ElementType> {
-        RawBsonRef::Boolean(self).append_element_bytes(bytes)
-    }
-}
-
-impl IntoElementBytes<Direct> for &bool {
-    fn append_element_bytes(self, bytes: &mut Vec<u8>) -> Result<ElementType> {
-        RawBsonRef::Boolean(*self).append_element_bytes(bytes)
-    }
-}
-
-impl<'a> FromElementBytes<'a, Direct> for bool {
-    fn from_element_bytes(el_type: ElementType, bytes: &'a [u8]) -> Result<Self> {
-        parse_raw_value!(el_type, bytes, Boolean)
-    }
-}
-
-impl FromElementBytesOwned<Direct> for bool {}
-
-// f64, i64, ObjectId, DateTime, Decimal128, Timestamp (all `Copy`)
+// Plain `Copy` values
 
 macro_rules! copy_value {
     ($ty:ty, $variant:ident) => {
@@ -434,6 +390,8 @@ macro_rules! copy_value {
     };
 }
 
+copy_value!(i32, Int32);
+copy_value!(bool, Boolean);
 copy_value!(f64, Double);
 copy_value!(i64, Int64);
 copy_value!(ObjectId, ObjectId);
@@ -457,21 +415,19 @@ impl IntoElementBytes<Direct> for &String {
 
 impl<'a> FromElementBytes<'a, Direct> for String {
     fn from_element_bytes(el_type: ElementType, bytes: &'a [u8]) -> Result<Self> {
-        <&str as FromElementBytes<Direct>>::from_element_bytes(el_type, bytes).map(str::to_owned)
+        Direct::from_element_bytes::<&str>(el_type, bytes).map(str::to_owned)
     }
 }
 
 impl FromElementBytesOwned<Direct> for String {}
 
 // Owned values that convert to and from a borrowed `Raw*Ref` form.
-// Arguments: owned type, `RawBsonRef` variant, element type, ref type, to-owned conversion.
 
 macro_rules! ref_value {
-    ($ty:ty, $variant:ident, $ref_ty:ident, $to_ref:expr, $to_owned:expr) => {
+    ($ty:ty, $variant:ident) => {
         impl IntoElementBytes<Direct> for &$ty {
             fn append_element_bytes(self, bytes: &mut Vec<u8>) -> Result<ElementType> {
-                let to_ref: fn(&$ty) -> $ref_ty<'_> = $to_ref;
-                Direct::append_element_bytes(RawBsonRef::$variant(to_ref(self)), bytes)
+                Direct::append_element_bytes(RawBsonRef::$variant(self.into()), bytes)
             }
         }
 
@@ -483,8 +439,7 @@ macro_rules! ref_value {
 
         impl<'a> FromElementBytes<'a, Direct> for $ty {
             fn from_element_bytes(el_type: ElementType, bytes: &'a [u8]) -> Result<Self> {
-                let to_owned: fn($ref_ty<'_>) -> $ty = $to_owned;
-                parse_raw_value!(el_type, bytes, $variant).map(to_owned)
+                parse_raw_value!(el_type, bytes, $variant).map(Into::into)
             }
         }
 
@@ -492,12 +447,9 @@ macro_rules! ref_value {
     };
 }
 
-ref_value!(Binary, Binary, RawBinaryRef, |v| v.as_raw_binary(), |v| v
-    .to_binary());
-ref_value!(Regex, RegularExpression, RawRegexRef, |v| v.into(), |v| v
-    .into());
-ref_value!(DbPointer, DbPointer, RawDbPointerRef, |v| v.into(), |v| v
-    .into());
+ref_value!(Binary, Binary);
+ref_value!(Regex, RegularExpression);
+ref_value!(DbPointer, DbPointer);
 
 // Borrowed `Raw*Ref` types
 
@@ -539,10 +491,7 @@ impl IntoElementBytes<Direct> for JavaScriptCodeWithScope {
 
 impl<'a> FromElementBytes<'a, Direct> for JavaScriptCodeWithScope {
     fn from_element_bytes(el_type: ElementType, bytes: &'a [u8]) -> Result<Self> {
-        <RawJavaScriptCodeWithScopeRef as FromElementBytes<Direct>>::from_element_bytes(
-            el_type, bytes,
-        )?
-        .try_into()
+        Direct::from_element_bytes::<RawJavaScriptCodeWithScopeRef>(el_type, bytes)?.try_into()
     }
 }
 
