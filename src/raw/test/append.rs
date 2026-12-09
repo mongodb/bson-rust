@@ -8,7 +8,6 @@ use crate::{
     DateTime,
     DbPointer,
     Decimal128,
-    Document,
     JavaScriptCodeWithScope,
     RawArrayBuf,
     RawBson,
@@ -19,12 +18,7 @@ use crate::{
 
 use pretty_assertions::assert_eq;
 
-fn append_test(expected: Document, append: impl FnOnce(&mut RawDocumentBuf)) {
-    let bytes = expected.encode_to_vec().unwrap();
-    let mut buf = RawDocumentBuf::new();
-    append(&mut buf);
-    assert_eq!(buf.as_bytes(), bytes);
-}
+use super::util::build_test;
 
 #[test]
 fn i32() {
@@ -33,7 +27,7 @@ fn i32() {
         "b": 123_i32,
         "c": 0_i32
     };
-    append_test(expected, |doc| {
+    build_test(expected, |doc| {
         doc.append(cstr!("a"), -1_i32);
         doc.append(cstr!("b"), 123_i32);
         doc.append(cstr!("c"), 0_i32);
@@ -47,7 +41,7 @@ fn i64() {
         "b": 123_i64,
         "c": 0_i64
     };
-    append_test(expected, |doc| {
+    build_test(expected, |doc| {
         doc.append(cstr!("a"), -1_i64);
         doc.append(cstr!("b"), 123_i64);
         doc.append(cstr!("c"), 0_i64);
@@ -62,7 +56,7 @@ fn str() {
         "third": "jumped over",
         "last": "the lazy sheep dog",
     };
-    append_test(expected, |doc| {
+    build_test(expected, |doc| {
         doc.append(cstr!("first"), "the quick");
         doc.append(cstr!("second"), "brown fox");
         doc.append(cstr!("third"), "jumped over");
@@ -79,7 +73,7 @@ fn double() {
         "nan": f64::NAN,
         "inf": f64::INFINITY,
     };
-    append_test(expected, |doc| {
+    build_test(expected, |doc| {
         doc.append(cstr!("positive"), 12.5);
         doc.append(cstr!("0"), 0.0);
         doc.append(cstr!("negative"), -123.24);
@@ -94,7 +88,7 @@ fn boolean() {
         "true": true,
         "false": false,
     };
-    append_test(expected, |doc| {
+    build_test(expected, |doc| {
         doc.append(cstr!("true"), true);
         doc.append(cstr!("false"), false);
     });
@@ -105,7 +99,7 @@ fn null() {
     let expected = doc! {
         "null": null,
     };
-    append_test(expected, |doc| doc.append(cstr!("null"), RawBson::Null));
+    build_test(expected, |doc| doc.append(cstr!("null"), RawBson::Null));
 }
 
 #[test]
@@ -117,7 +111,7 @@ fn document() {
             "b": true,
         }
     };
-    append_test(expected, |doc| {
+    build_test(expected, |doc| {
         doc.append(cstr!("empty"), RawDocumentBuf::new());
         let mut buf = RawDocumentBuf::new();
         buf.append(cstr!("a"), 1_i32);
@@ -137,7 +131,7 @@ fn array() {
             123_i32
         ]
     };
-    append_test(expected, |doc| {
+    build_test(expected, |doc| {
         doc.append(cstr!("empty"), RawArrayBuf::new());
         let mut buf = RawArrayBuf::new();
         buf.push(true);
@@ -158,7 +152,7 @@ fn oid() {
     let expected = doc! {
         "oid": oid,
     };
-    append_test(expected, |doc| doc.append(cstr!("oid"), oid));
+    build_test(expected, |doc| doc.append(cstr!("oid"), oid));
 }
 
 #[test]
@@ -171,7 +165,7 @@ fn datetime() {
         "old": old
     };
 
-    append_test(expected, |doc| {
+    build_test(expected, |doc| {
         doc.append(cstr!("now"), dt);
         doc.append(cstr!("old"), old);
     });
@@ -188,7 +182,7 @@ fn timestamp() {
         "ts": ts,
     };
 
-    append_test(expected, |doc| doc.append(cstr!("ts"), ts));
+    build_test(expected, |doc| doc.append(cstr!("ts"), ts));
 }
 
 #[test]
@@ -210,7 +204,7 @@ fn binary() {
         "binary_old": old.clone(),
     };
 
-    append_test(expected, |doc| {
+    build_test(expected, |doc| {
         doc.append(cstr!("generic"), bin);
         doc.append(cstr!("binary_old"), old);
     });
@@ -223,7 +217,7 @@ fn min_max_key() {
         "max": Bson::MaxKey
     };
 
-    append_test(expected, |doc| {
+    build_test(expected, |doc| {
         doc.append(cstr!("min"), RawBson::MinKey);
         doc.append(cstr!("max"), RawBson::MaxKey);
     });
@@ -235,7 +229,7 @@ fn undefined() {
         "undefined": Bson::Undefined,
     };
 
-    append_test(expected, |doc| {
+    build_test(expected, |doc| {
         doc.append(cstr!("undefined"), RawBson::Undefined)
     });
 }
@@ -246,7 +240,7 @@ fn regex() {
         "regex": Regex::from_strings("some pattern", "abc").unwrap(),
     };
 
-    append_test(expected, |doc| {
+    build_test(expected, |doc| {
         doc.append(
             cstr!("regex"),
             Regex::from_strings("some pattern", "abc").unwrap(),
@@ -266,7 +260,7 @@ fn code() {
         "code_w_scope": code_w_scope,
     };
 
-    append_test(expected, |doc| {
+    build_test(expected, |doc| {
         doc.append(
             cstr!("code"),
             RawBson::JavaScriptCode("some code".to_string()),
@@ -291,7 +285,7 @@ fn symbol() {
         "symbol": Bson::Symbol("symbol".to_string())
     };
 
-    append_test(expected, |doc| {
+    build_test(expected, |doc| {
         doc.append(cstr!("symbol"), RawBson::Symbol("symbol".to_string()))
     });
 }
@@ -309,7 +303,7 @@ fn dbpointer() {
         })
     };
 
-    append_test(expected, |doc| {
+    build_test(expected, |doc| {
         doc.append(
             cstr!("symbol"),
             RawBson::DbPointer(DbPointer {
@@ -327,7 +321,7 @@ fn decimal128() {
         "decimal": decimal
     };
 
-    append_test(expected, |doc| doc.append(cstr!("decimal"), decimal));
+    build_test(expected, |doc| doc.append(cstr!("decimal"), decimal));
 }
 
 #[test]
@@ -345,7 +339,7 @@ fn general() {
         "array": [1_i64, true, { "doc": 23_i64 }, ["another", "array"]],
     };
 
-    append_test(expected, |doc| {
+    build_test(expected, |doc| {
         doc.append(cstr!("a"), true);
         doc.append(cstr!("second key"), 123.4);
         doc.append(cstr!("third"), 15_i64);
@@ -406,7 +400,7 @@ fn from_iter() {
     };
 
     let expected = doc! { "expected": doc };
-    append_test(expected, |doc| doc.append(cstr!("expected"), doc_buf));
+    build_test(expected, |doc| doc.append(cstr!("expected"), doc_buf));
 }
 
 #[test]

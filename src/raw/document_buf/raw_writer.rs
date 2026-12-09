@@ -16,9 +16,20 @@ impl<'a> RawWriter<'a> {
         key.append_to(self.data);
         value.append_to(self.data);
 
-        // append trailing null byte
+        self.finish();
+    }
+
+    pub(super) fn extend(&mut self, other: &[u8]) {
+        // Drop trailing null, then copy the other document's elements (everything between its
+        // length prefix and its trailing null)
+        self.data.pop();
+        self.data.extend_from_slice(&other[4..other.len() - 1]);
+        self.finish();
+    }
+
+    /// Append the trailing null byte and update the length prefix.
+    fn finish(&mut self) {
         self.data.push(0);
-        // update length
         let new_len = (self.data.len() as i32).to_le_bytes();
         self.data[0..4].copy_from_slice(&new_len);
     }
