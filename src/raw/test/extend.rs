@@ -1,8 +1,8 @@
 use super::util::build_test;
-use crate::{raw::cstr, Document, RawDocumentBuf};
+use crate::{Document, RawDocumentBuf, raw::cstr};
 
 fn raw(doc: Document) -> RawDocumentBuf {
-    RawDocumentBuf::from_document(doc).unwrap()
+    RawDocumentBuf::try_from(doc).unwrap()
 }
 
 #[test]

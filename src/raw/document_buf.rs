@@ -220,19 +220,24 @@ impl RawDocumentBuf {
     /// elements.
     /// ```
     /// # use bson::error::Error;
-    /// use bson::{doc, raw::RawDocumentBuf};
+    /// use bson::{Document, doc, raw::RawDocumentBuf};
     ///
-    /// let mut doc = RawDocumentBuf::from_document(&doc! { "a": 1 })?;
-    /// let other = RawDocumentBuf::from_document(&doc! { "b": 2, "c": 3 })?;
+    /// let mut doc = RawDocumentBuf::try_from(&doc! { "a": 1 })?;
+    /// let other = RawDocumentBuf::try_from(&doc! { "b": 2, "c": 3 })?;
     /// doc.extend(&other);
     ///
     /// let expected = doc! { "a": 1, "b": 2, "c": 3 };
     ///
-    /// assert_eq!(doc.to_document()?, expected);
+    /// assert_eq!(Document::try_from(doc)?, expected);
     /// # Ok::<(), Error>(())
     /// ```
     pub fn extend(&mut self, other: impl AsRef<RawDocument>) {
-        raw_writer::RawWriter::new(&mut self.data).extend(other.as_ref().as_bytes());
+        let other = other.as_ref().as_bytes();
+        self.data.pop();
+        let mut writer = DocWriter::resume(&mut self.data, 0);
+        writer
+            .buffer()
+            .extend_from_slice(&other[4..other.len() - 1]);
     }
 }
 
