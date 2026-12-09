@@ -118,6 +118,105 @@ mod direct {
         Direct::append_bson_bytes(self::doc(), &mut buf).unwrap();
         assert_eq!(&buf[1..], bytes);
     }
+
+    /// Round-trips `val` through the element traits, and checks that a wrong type is rejected.
+    fn check_value<T>(val: T, el_type: ElementType)
+    where
+        T: Clone
+            + PartialEq
+            + std::fmt::Debug
+            + IntoElementBytes<Direct>
+            + FromElementBytesOwned<Direct>,
+        for<'a> &'a T: IntoElementBytes<Direct>,
+    {
+        let (bytes, t) = Direct::into_element_bytes(val.clone()).unwrap();
+        assert_eq!(t, el_type);
+
+        // Append preserves the prefix and agrees with `into_element_bytes`.
+        let mut buf = vec![0xAA];
+        assert_eq!(
+            Direct::append_element_bytes(&val, &mut buf).unwrap(),
+            el_type
+        );
+        assert_eq!(&buf[1..], &bytes[..]);
+
+        let from_slice: T = Direct::from_element_bytes(el_type, &bytes).unwrap();
+        assert_eq!(from_slice, val);
+        let from_vec: T = Direct::from_element_bytes_owned(el_type, bytes.clone()).unwrap();
+        assert_eq!(from_vec, val);
+
+        let wrong = if el_type == ElementType::Null {
+            ElementType::MinKey
+        } else {
+            ElementType::Null
+        };
+        assert!(Direct::from_element_bytes::<T>(wrong, &bytes).is_err());
+    }
+
+    #[test]
+    fn values() {
+        use crate::{
+            Binary,
+            Bson,
+            DateTime,
+            DbPointer,
+            Decimal128,
+            JavaScriptCodeWithScope,
+            RawArrayBuf,
+            Regex,
+            Timestamp,
+            oid::ObjectId,
+            spec::BinarySubtype,
+        };
+
+        check_value(1.5f64, ElementType::Double);
+        check_value(-7i64, ElementType::Int64);
+        check_value(String::from("hi"), ElementType::String);
+        check_value(ObjectId::new(), ElementType::ObjectId);
+        check_value(DateTime::from_millis(12345), ElementType::DateTime);
+        check_value(Decimal128::from_bytes([3; 16]), ElementType::Decimal128);
+        check_value(
+            Timestamp {
+                time: 1,
+                increment: 2,
+            },
+            ElementType::Timestamp,
+        );
+        check_value(
+            Binary {
+                subtype: BinarySubtype::Generic,
+                bytes: vec![1, 2, 3],
+            },
+            ElementType::Binary,
+        );
+        check_value(
+            Regex::from_strings("a.*", "i").unwrap(),
+            ElementType::RegularExpression,
+        );
+        check_value(
+            JavaScriptCodeWithScope {
+                code: "x".into(),
+                scope: doc! { "a": 1 },
+            },
+            ElementType::JavaScriptCodeWithScope,
+        );
+        check_value(doc! { "a": 1, "b": "two" }, ElementType::EmbeddedDocument);
+        check_value(
+            vec![Bson::Int32(1), Bson::String("x".into())],
+            ElementType::Array,
+        );
+
+        let mut arr = RawArrayBuf::new();
+        arr.push(1);
+        arr.push("x");
+        check_value(arr, ElementType::Array);
+
+        let db = DbPointer {
+            namespace: "ns".into(),
+            id: ObjectId::new(),
+        };
+        check_value(db, ElementType::DbPointer);
+    }
 }
 
 #[cfg(feature = "unstable-convert-serde")]
