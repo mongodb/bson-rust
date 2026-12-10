@@ -209,6 +209,36 @@ impl RawDocumentBuf {
             value_ref.append_to(writer.buffer());
         });
     }
+
+    /// Append all of the elements of `other` to the end of this document, without checking to see
+    /// if any keys already exist.
+    ///
+    /// It is a user error to end up with the same key more than once in a document, and it may
+    /// result in errors when communicating with MongoDB.
+    ///
+    /// This copies the underlying bytes of `other` directly rather than iterating over its
+    /// elements.
+    /// ```
+    /// # use bson::error::Error;
+    /// use bson::{Document, doc, raw::RawDocumentBuf};
+    ///
+    /// let mut doc = RawDocumentBuf::try_from(&doc! { "a": 1 })?;
+    /// let other = RawDocumentBuf::try_from(&doc! { "b": 2, "c": 3 })?;
+    /// doc.extend(&other);
+    ///
+    /// let expected = doc! { "a": 1, "b": 2, "c": 3 };
+    ///
+    /// assert_eq!(Document::try_from(doc)?, expected);
+    /// # Ok::<(), Error>(())
+    /// ```
+    pub fn extend(&mut self, other: impl AsRef<RawDocument>) {
+        let other = other.as_ref().as_bytes();
+        self.data.pop();
+        let mut writer = DocWriter::resume(&mut self.data, 0);
+        writer
+            .buffer()
+            .extend_from_slice(&other[4..other.len() - 1]);
+    }
 }
 
 impl<K: AsRef<CStr>, B: BindRawBsonRef> FromIterator<(K, B)> for RawDocumentBuf {
