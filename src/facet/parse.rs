@@ -22,7 +22,7 @@ use crate::{
     spec::{BinarySubtype, ElementType},
 };
 
-struct Parser<'de> {
+pub(crate) struct Parser<'de> {
     bytes: &'de [u8],
     state: ParseState,
     saved: Option<ParseState>,
@@ -97,7 +97,7 @@ impl<'de> Parser<'de> {
         }
     }
 
-    fn new_value(bytes: &'de [u8], el_type: ElementType) -> Self {
+    pub(crate) fn new_value(bytes: &'de [u8], el_type: ElementType) -> Self {
         let mut parser = Self::new(bytes);
         parser.state.expects = Expect::RootValue {
             el_type,
@@ -462,18 +462,6 @@ impl Expect {
 pub fn deserialize_from_slice<'de, T: Facet<'de>>(bytes: &'de [u8]) -> Result<T> {
     RawDocument::from_bytes(bytes)?;
     facet_format::FormatDeserializer::new(&mut Parser::new(bytes))
-        .deserialize()
-        .map_err(Error::deserialization)
-}
-
-pub(crate) fn deserialize_element_from_slice<'de, T: Facet<'de>>(
-    el_type: ElementType,
-    bytes: &'de [u8],
-) -> Result<T> {
-    if el_type == ElementType::EmbeddedDocument {
-        RawDocument::from_bytes(bytes)?;
-    }
-    facet_format::FormatDeserializer::new(&mut Parser::new_value(bytes, el_type))
         .deserialize()
         .map_err(Error::deserialization)
 }

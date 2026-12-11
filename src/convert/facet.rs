@@ -61,7 +61,11 @@ impl<'facet, T: facet::Facet<'facet> + ?Sized> IntoElementBytes<Facet> for &T {
 
 impl<'a, T: facet::Facet<'a>> FromElementBytes<'a, Facet> for T {
     fn from_element_bytes(el_type: crate::spec::ElementType, bytes: &'a [u8]) -> Result<Self> {
-        crate::facet::deserialize_element_from_slice(el_type, bytes)
+        facet_format::FormatDeserializer::new(&mut crate::facet::parse::Parser::new_value(
+            bytes, el_type,
+        ))
+        .deserialize()
+        .map_err(Error::deserialization)
     }
 }
 
