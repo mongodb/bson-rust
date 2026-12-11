@@ -346,6 +346,14 @@ mod facet {
     }
 
     #[test]
+    fn element_nested_array() {
+        check_element_round_trip::<FacetFormat, Vec<Vec<i32>>>(
+            vec![vec![1, 2], vec![], vec![3]],
+            ElementType::Array,
+        );
+    }
+
+    #[test]
     fn element_struct() {
         check_element_round_trip::<FacetFormat, Point>(
             Point {

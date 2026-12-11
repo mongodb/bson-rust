@@ -14,6 +14,8 @@ use crate::{
 };
 
 pub use parse::deserialize_from_slice;
+#[cfg(feature = "unstable-convert-facet")]
+pub(crate) use parse::deserialize_element_from_slice;
 pub use ser::{serialize_to_buffer, serialize_to_vec};
 
 /// A type for use with #[facet(proxy)] that represents BSON values in their canonical extended JSON

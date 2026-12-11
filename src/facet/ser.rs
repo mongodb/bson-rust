@@ -268,8 +268,11 @@ impl facet_format::FormatSerializer for Serializer<'_> {
     }
 
     fn begin_seq(&mut self) -> Result<()> {
+        // Record the array's own type (and synthesize its key if it is an element of an enclosing
+        // array) before pushing its index counter.
+        self.begin_doc(true)?;
         self.array_ix.push(0);
-        self.begin_doc(true)
+        Ok(())
     }
 
     fn end_seq(&mut self) -> Result<()> {

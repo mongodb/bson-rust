@@ -51,6 +51,8 @@ enum Expect {
     ElemKey,
     ElemValue { is_array: bool },
     ElemValueRaw { is_array: bool },
+    RootValue { el_type: ElementType },
+    RootValueRaw { el_type: ElementType },
     Eof,
 }
 
@@ -96,6 +98,12 @@ impl<'de> Parser<'de> {
             },
             saved: None,
         }
+    }
+
+    fn new_value(bytes: &'de [u8], el_type: ElementType) -> Self {
+        let mut parser = Self::new(bytes);
+        parser.state.expects = Expect::RootValue { el_type };
+        parser
     }
 
     /// An iterator over the remaining elements of the innermost open container.
@@ -171,41 +179,7 @@ impl<'de> Parser<'de> {
                 } else {
                     Expect::ElemKey
                 };
-                event = elt.as_event()?;
-                match &event.kind {
-                    ParseEventKind::Scalar(_) => {
-                        delta = Delta {
-                            offset: event.span.end(),
-                            expects: next_expect,
-                            op: StackOp::Keep,
-                        };
-                    }
-                    ParseEventKind::StructStart(_) => {
-                        delta = Delta {
-                            offset: elt.value_raw().source_offset() + 4,
-                            expects: Expect::ElemKey,
-                            op: StackOp::Push(Frame {
-                                resume: next_expect,
-                                terminator: event.span.end() - 1,
-                            }),
-                        };
-                    }
-                    ParseEventKind::SequenceStart(_) => {
-                        delta = Delta {
-                            offset: elt.value_raw().source_offset() + 4,
-                            expects: Expect::ElemValue { is_array: true },
-                            op: StackOp::Push(Frame {
-                                resume: next_expect,
-                                terminator: event.span.end() - 1,
-                            }),
-                        };
-                    }
-                    ek => {
-                        return Err(Error::deserialization(format!(
-                            "unexpected parse event {ek:?}"
-                        )));
-                    }
-                }
+                (event, delta) = Self::value_event(&elt, next_expect)?;
             }
             Expect::ElemValueRaw { is_array } => {
                 let Some(elt) = iter.next().transpose()? else {
@@ -229,6 +203,21 @@ impl<'de> Parser<'de> {
                     op: StackOp::Keep,
                 };
             }
+            Expect::RootValue { el_type } => {
+                let elt = RawElement::toplevel(self.bytes, el_type);
+                (event, delta) = Self::value_event(&elt, Expect::Eof)?;
+            }
+            Expect::RootValueRaw { el_type } => {
+                let mut bytes = self.bytes.to_vec();
+                // type tag for parsing a `Bson`/`RawBson` value
+                bytes.push(el_type as u8);
+                event = ParseEvent::new(scalar_bytes(bytes), Span::new(0, self.bytes.len()));
+                delta = Delta {
+                    offset: self.bytes.len(),
+                    expects: Expect::Eof,
+                    op: StackOp::Keep,
+                };
+            }
             Expect::Eof => {
                 if self.state.offset != self.bytes.len() {
                     return Err(Error::deserialization("unparsed bytes at end of buffer"));
@@ -237,6 +226,39 @@ impl<'de> Parser<'de> {
             }
         }
         Ok(Some((event, delta)))
+    }
+
+    fn value_event(elt: &RawElement<'de>, next_expect: Expect) -> Result<(ParseEvent<'de>, Delta)> {
+        let event = elt.as_event()?;
+        let delta = match &event.kind {
+            ParseEventKind::Scalar(_) => Delta {
+                offset: event.span.end(),
+                expects: next_expect,
+                op: StackOp::Keep,
+            },
+            ParseEventKind::StructStart(_) => Delta {
+                offset: elt.value_raw().source_offset() + 4,
+                expects: Expect::ElemKey,
+                op: StackOp::Push(Frame {
+                    resume: next_expect,
+                    terminator: event.span.end() - 1,
+                }),
+            },
+            ParseEventKind::SequenceStart(_) => Delta {
+                offset: elt.value_raw().source_offset() + 4,
+                expects: Expect::ElemValue { is_array: true },
+                op: StackOp::Push(Frame {
+                    resume: next_expect,
+                    terminator: event.span.end() - 1,
+                }),
+            },
+            ek => {
+                return Err(Error::deserialization(format!(
+                    "unexpected parse event {ek:?}"
+                )));
+            }
+        };
+        Ok((event, delta))
     }
 
     fn parse_err(&self, source: Error) -> ParseError {
@@ -364,6 +386,14 @@ impl<'de> facet_format::FormatParser<'de> for Parser<'de> {
 
                 Ok(())
             }
+            Expect::RootValue { .. } | Expect::RootValueRaw { .. } => {
+                self.state = ParseState {
+                    offset: self.bytes.len(),
+                    expects: Expect::Eof,
+                    outer: vec![],
+                };
+                Ok(())
+            }
             ex => Err(self.parse_err(Error::deserialization(format!(
                 "unexpected skip_value for {ex:?}"
             )))),
@@ -389,6 +419,7 @@ impl Expect {
         Some(match self {
             Self::DocStart => Self::DocStartRaw,
             Self::ElemValue { is_array } => Self::ElemValueRaw { is_array },
+            Self::RootValue { el_type } => Self::RootValueRaw { el_type },
             _ => return None,
         })
     }
@@ -398,6 +429,18 @@ impl Expect {
 pub fn deserialize_from_slice<'de, T: Facet<'de>>(bytes: &'de [u8]) -> Result<T> {
     RawDocument::from_bytes(bytes)?;
     facet_format::FormatDeserializer::new(&mut Parser::new(bytes))
+        .deserialize()
+        .map_err(Error::deserialization)
+}
+
+pub(crate) fn deserialize_element_from_slice<'de, T: Facet<'de>>(
+    el_type: ElementType,
+    bytes: &'de [u8],
+) -> Result<T> {
+    if el_type == ElementType::EmbeddedDocument {
+        RawDocument::from_bytes(bytes)?;
+    }
+    facet_format::FormatDeserializer::new(&mut Parser::new_value(bytes, el_type))
         .deserialize()
         .map_err(Error::deserialization)
 }

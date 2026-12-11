@@ -169,7 +169,7 @@ impl TryFrom<RawElement<'_>> for Bson {
 }
 
 impl<'a> RawElement<'a> {
-    #[cfg(feature = "serde")]
+    #[cfg(any(feature = "serde", feature = "facet-unstable"))]
     pub(crate) fn toplevel(bytes: &'a [u8], elt: ElementType) -> Self {
         use crate::raw::cstr;
 
