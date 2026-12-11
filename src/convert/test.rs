@@ -299,7 +299,10 @@ mod serde {
         let (bytes, el) = Direct::into_element_bytes(5i32).unwrap();
         assert_eq!(Serde::from_element_bytes::<i32>(el, &bytes).unwrap(), 5);
         let (bytes, el) = Direct::into_element_bytes("s").unwrap();
-        assert_eq!(Serde::from_element_bytes::<String>(el, &bytes).unwrap(), "s");
+        assert_eq!(
+            Serde::from_element_bytes::<String>(el, &bytes).unwrap(),
+            "s"
+        );
     }
 
     #[test]
