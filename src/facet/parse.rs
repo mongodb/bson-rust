@@ -46,13 +46,10 @@ struct Frame {
 
 #[derive(Debug, Copy, Clone)]
 enum Expect {
-    DocStart,
-    DocStartRaw,
+    DocStart { raw: bool },
     ElemKey,
-    ElemValue { is_array: bool },
-    ElemValueRaw { is_array: bool },
-    RootValue { el_type: ElementType },
-    RootValueRaw { el_type: ElementType },
+    ElemValue { is_array: bool, raw: bool },
+    RootValue { el_type: ElementType, raw: bool },
     Eof,
 }
 
@@ -93,7 +90,7 @@ impl<'de> Parser<'de> {
             bytes,
             state: ParseState {
                 offset: 0,
-                expects: Expect::DocStart,
+                expects: Expect::DocStart { raw: false },
                 outer: vec![],
             },
             saved: None,
@@ -102,7 +99,10 @@ impl<'de> Parser<'de> {
 
     fn new_value(bytes: &'de [u8], el_type: ElementType) -> Self {
         let mut parser = Self::new(bytes);
-        parser.state.expects = Expect::RootValue { el_type };
+        parser.state.expects = Expect::RootValue {
+            el_type,
+            raw: false,
+        };
         parser
     }
 
@@ -120,7 +120,7 @@ impl<'de> Parser<'de> {
         let event;
         let delta;
         match self.state.expects {
-            Expect::DocStart => {
+            Expect::DocStart { raw: false } => {
                 let len = iter.next_document_len(self.state.offset)?;
                 event = ParseEvent::new(
                     ParseEventKind::StructStart(ContainerKind::Object),
@@ -135,7 +135,7 @@ impl<'de> Parser<'de> {
                     }),
                 };
             }
-            Expect::DocStartRaw => {
+            Expect::DocStart { raw: true } => {
                 let len = iter.next_document_len(self.state.offset)?;
                 let mut bytes = self.bytes[self.state.offset..self.state.offset + len].to_vec();
                 // type tag for parsing a `Bson`/`RawBson` value
@@ -160,11 +160,17 @@ impl<'de> Parser<'de> {
                 );
                 delta = Delta {
                     offset: self.state.offset,
-                    expects: Expect::ElemValue { is_array: false },
+                    expects: Expect::ElemValue {
+                        is_array: false,
+                        raw: false,
+                    },
                     op: StackOp::Keep,
                 };
             }
-            Expect::ElemValue { is_array } => {
+            Expect::ElemValue {
+                is_array,
+                raw: false,
+            } => {
                 let Some(elt) = iter.next().transpose()? else {
                     if is_array {
                         return self.container_end(true).map(Some);
@@ -175,13 +181,19 @@ impl<'de> Parser<'de> {
                     }
                 };
                 let next_expect = if is_array {
-                    Expect::ElemValue { is_array: true }
+                    Expect::ElemValue {
+                        is_array: true,
+                        raw: false,
+                    }
                 } else {
                     Expect::ElemKey
                 };
                 (event, delta) = Self::value_event(&elt, next_expect)?;
             }
-            Expect::ElemValueRaw { is_array } => {
+            Expect::ElemValue {
+                is_array,
+                raw: true,
+            } => {
                 let Some(elt) = iter.next().transpose()? else {
                     if is_array {
                         return self.container_end(true).map(Some);
@@ -196,18 +208,24 @@ impl<'de> Parser<'de> {
                 delta = Delta {
                     offset: event.span.end(),
                     expects: if is_array {
-                        Expect::ElemValue { is_array: true }
+                        Expect::ElemValue {
+                            is_array: true,
+                            raw: false,
+                        }
                     } else {
                         Expect::ElemKey
                     },
                     op: StackOp::Keep,
                 };
             }
-            Expect::RootValue { el_type } => {
+            Expect::RootValue {
+                el_type,
+                raw: false,
+            } => {
                 let elt = RawElement::toplevel(self.bytes, el_type);
                 (event, delta) = Self::value_event(&elt, Expect::Eof)?;
             }
-            Expect::RootValueRaw { el_type } => {
+            Expect::RootValue { el_type, raw: true } => {
                 let mut bytes = self.bytes.to_vec();
                 // type tag for parsing a `Bson`/`RawBson` value
                 bytes.push(el_type as u8);
@@ -246,7 +264,10 @@ impl<'de> Parser<'de> {
             },
             ParseEventKind::SequenceStart(_) => Delta {
                 offset: elt.value_raw().source_offset() + 4,
-                expects: Expect::ElemValue { is_array: true },
+                expects: Expect::ElemValue {
+                    is_array: true,
+                    raw: false,
+                },
                 op: StackOp::Push(Frame {
                     resume: next_expect,
                     terminator: event.span.end() - 1,
@@ -369,7 +390,7 @@ impl<'de> facet_format::FormatParser<'de> for Parser<'de> {
 
     fn skip_value(&mut self) -> std::result::Result<(), ParseError> {
         match &self.state.expects {
-            Expect::ElemValue { is_array } | Expect::ElemValueRaw { is_array } => {
+            Expect::ElemValue { is_array, raw: _ } => {
                 let mut iter = self.iter();
                 let Some(elt) = iter.next().transpose().map_err(|e| self.parse_err(e))? else {
                     return Ok(());
@@ -377,7 +398,10 @@ impl<'de> facet_format::FormatParser<'de> for Parser<'de> {
                 self.state = ParseState {
                     offset: elt.value_raw().span().end(),
                     expects: if *is_array {
-                        Expect::ElemValue { is_array: true }
+                        Expect::ElemValue {
+                            is_array: true,
+                            raw: false,
+                        }
                     } else {
                         Expect::ElemKey
                     },
@@ -386,7 +410,7 @@ impl<'de> facet_format::FormatParser<'de> for Parser<'de> {
 
                 Ok(())
             }
-            Expect::RootValue { .. } | Expect::RootValueRaw { .. } => {
+            Expect::RootValue { .. } => {
                 self.state = ParseState {
                     offset: self.bytes.len(),
                     expects: Expect::Eof,
@@ -417,9 +441,18 @@ impl<'de> facet_format::FormatParser<'de> for Parser<'de> {
 impl Expect {
     fn raw(self) -> Option<Self> {
         Some(match self {
-            Self::DocStart => Self::DocStartRaw,
-            Self::ElemValue { is_array } => Self::ElemValueRaw { is_array },
-            Self::RootValue { el_type } => Self::RootValueRaw { el_type },
+            Self::DocStart { raw: false } => Self::DocStart { raw: true },
+            Self::ElemValue {
+                is_array,
+                raw: false,
+            } => Self::ElemValue {
+                is_array,
+                raw: true,
+            },
+            Self::RootValue {
+                el_type,
+                raw: false,
+            } => Self::RootValue { el_type, raw: true },
             _ => return None,
         })
     }
