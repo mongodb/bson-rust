@@ -91,6 +91,22 @@ where
     );
 }
 
+/// Round-trips a value through the element traits of format `F`: the reported element type must
+/// be `el_type`, and both the borrowed and owned reads must give the value back.
+#[cfg(any(feature = "unstable-convert-serde", feature = "unstable-convert-facet"))]
+fn check_element_round_trip<F: ElementFormat, T>(val: T, el_type: ElementType)
+where
+    T: std::fmt::Debug + PartialEq + FromElementBytesOwned<F>,
+    for<'a> &'a T: IntoElementBytes<F>,
+{
+    let (bytes, el) = F::into_element_bytes(&val).unwrap();
+    assert_eq!(el, el_type);
+    let back: T = F::from_element_bytes(el, &bytes).unwrap();
+    assert_eq!(back, val);
+    let back: T = F::from_element_bytes_owned(el, bytes).unwrap();
+    assert_eq!(back, val);
+}
+
 #[cfg(feature = "unstable-convert-direct")]
 mod direct {
     use super::*;
@@ -236,6 +252,61 @@ mod serde {
         let _: &RawDocument = Serde::from_bson_bytes(bytes).unwrap();
         assert!(Serde::from_bson_bytes::<&RawDocument>(&bytes[..bytes.len() - 1]).is_err());
     }
+
+    #[derive(Debug, PartialEq, ::serde::Serialize, ::serde::Deserialize)]
+    struct Point {
+        x: i32,
+        y: String,
+    }
+
+    // Non-document elements: the payload is a bare value, not a document.
+
+    #[test]
+    fn element_i32() {
+        check_element_round_trip::<Serde, i32>(42, ElementType::Int32);
+    }
+
+    #[test]
+    fn element_string() {
+        check_element_round_trip::<Serde, String>("hello".to_string(), ElementType::String);
+    }
+
+    #[test]
+    fn element_array() {
+        check_element_round_trip::<Serde, Vec<i32>>(vec![1, 2, 3], ElementType::Array);
+    }
+
+    #[test]
+    fn element_struct() {
+        check_element_round_trip::<Serde, Point>(
+            Point {
+                x: 1,
+                y: "a".into(),
+            },
+            ElementType::EmbeddedDocument,
+        );
+    }
+
+    #[test]
+    fn element_bson() {
+        check_element_round_trip::<Serde, crate::Bson>(crate::Bson::Int64(7), ElementType::Int64);
+    }
+
+    #[cfg(feature = "unstable-convert-direct")]
+    #[test]
+    fn element_from_direct_bytes() {
+        use crate::convert::Direct;
+        let (bytes, el) = Direct::into_element_bytes(5i32).unwrap();
+        assert_eq!(Serde::from_element_bytes::<i32>(el, &bytes).unwrap(), 5);
+        let (bytes, el) = Direct::into_element_bytes("s").unwrap();
+        assert_eq!(Serde::from_element_bytes::<String>(el, &bytes).unwrap(), "s");
+    }
+
+    #[test]
+    fn element_wrong_type_rejected() {
+        let (bytes, el) = Serde::into_element_bytes(&"text".to_string()).unwrap();
+        assert!(Serde::from_element_bytes::<i32>(el, &bytes).is_err());
+    }
 }
 
 #[cfg(feature = "unstable-convert-facet")]
@@ -249,6 +320,46 @@ mod facet {
     fn round_trip() {
         check_owned::<FacetFormat>();
         check_owned_element::<FacetFormat>();
+    }
+
+    #[derive(Debug, PartialEq, Facet)]
+    struct Point {
+        x: i32,
+        y: String,
+    }
+
+    // Non-document elements: the payload is a bare value, not a document.
+
+    #[test]
+    fn element_i32() {
+        check_element_round_trip::<FacetFormat, i32>(42, ElementType::Int32);
+    }
+
+    #[test]
+    fn element_string() {
+        check_element_round_trip::<FacetFormat, String>("hello".to_string(), ElementType::String);
+    }
+
+    #[test]
+    fn element_array() {
+        check_element_round_trip::<FacetFormat, Vec<i32>>(vec![1, 2, 3], ElementType::Array);
+    }
+
+    #[test]
+    fn element_struct() {
+        check_element_round_trip::<FacetFormat, Point>(
+            Point {
+                x: 1,
+                y: "a".into(),
+            },
+            ElementType::EmbeddedDocument,
+        );
+    }
+
+    #[test]
+    fn element_wrong_type_rejected() {
+        let (bytes, el) = FacetFormat::into_element_bytes(&"text".to_string()).unwrap();
+        assert!(FacetFormat::from_element_bytes::<i32>(el, &bytes).is_err());
     }
 
     #[derive(Debug, PartialEq, Facet)]

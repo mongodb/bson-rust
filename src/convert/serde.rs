@@ -67,8 +67,9 @@ impl<T: serde::Serialize + ?Sized> IntoElementBytes<Serde> for &T {
 }
 
 impl<'a, T: serde::Deserialize<'a>> FromElementBytes<'a, Serde> for T {
-    fn from_element_bytes(_el_type: ElementType, bytes: &'a [u8]) -> Result<Self> {
-        crate::deserialize_from_slice(bytes)
+    fn from_element_bytes(el_type: ElementType, bytes: &'a [u8]) -> Result<Self> {
+        let deser = crate::de::raw::RawDeserializer::new_typed(bytes, el_type);
+        crate::de::deserialize_from_raw(deser)
     }
 }
 
