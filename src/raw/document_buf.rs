@@ -7,6 +7,7 @@ use std::{
 use crate::{
     Document,
     raw::{CStr, doc_writer::DocWriter},
+    spec::ElementType,
 };
 
 use super::{RawBsonRef, RawDocument, RawIter, Result, bson::RawBson, iter::Iter};
@@ -201,12 +202,16 @@ impl RawDocumentBuf {
     /// # Ok::<(), Error>(())
     /// ```
     pub fn append(&mut self, key: impl AsRef<CStr>, value: impl BindRawBsonRef) {
-        self.data.pop();
+        let mut guard = AppendGuard::new(&mut self.data);
         let key = key.as_ref();
         value.bind(|value_ref| {
-            let mut writer = DocWriter::resume(&mut self.data, 0);
-            writer.append_key(value_ref.element_type(), key);
-            value_ref.append_to(writer.buffer());
+            guard
+                .append(key, |data| {
+                    value_ref.append_to(data);
+                    Ok(value_ref.element_type())
+                })
+                .unwrap(); // unwrap safety: body is infallible
+            guard.commit();
         });
     }
 
@@ -233,11 +238,98 @@ impl RawDocumentBuf {
     /// ```
     pub fn extend(&mut self, other: impl AsRef<RawDocument>) {
         let other = other.as_ref().as_bytes();
-        self.data.pop();
-        let mut writer = DocWriter::resume(&mut self.data, 0);
-        writer
-            .buffer()
-            .extend_from_slice(&other[4..other.len() - 1]);
+        let guard = AppendGuard::new(&mut self.data);
+        guard.data.extend_from_slice(&other[4..other.len() - 1]);
+        guard.commit();
+    }
+
+    /// Append a key value pair to the end of the document without checking to see if
+    /// the key already exists.
+    ///
+    /// BSON with duplicate keys is permitted by the BSON specification, but it may result in errors
+    /// when communicating with MongoDB.
+    ///
+    /// Keys can be a [`&CStr`](crate::raw::CStr) or [`CString`](crate::raw::CString).
+    ///
+    /// Values can be any type that can be converted to BSON element bytes; see
+    /// [IntoElementBytes](crate::convert::IntoElementBytes) for details.  If the conversion fails,
+    /// this document will be unchanged.
+    /// ```
+    /// # use bson::error::Error;
+    /// # #[cfg(all(feature = "unstable-convert-direct", not(any(feature = "unstable-convert-serde", feature = "unstable-convert-facet"))))] {
+    /// use bson::{Document, doc, raw::{cstr, RawBsonRef, RawDocumentBuf}};
+    ///
+    /// let mut doc = RawDocumentBuf::new();
+    /// // `&str` and `i32` both convert to BSON value bytes
+    /// doc.append_element(cstr!("a string"), "some string");
+    /// doc.append_element(cstr!("an integer"), 12_i32);
+    ///
+    /// let mut subdoc = RawDocumentBuf::new();
+    /// subdoc.append_element(cstr!("a key"), true);
+    /// doc.append_element(cstr!("a borrowed document"), &subdoc);
+    /// doc.append_element(cstr!("an owned document"), subdoc);
+    ///
+    /// let expected = doc! {
+    ///     "a string": "some string",
+    ///     "an integer": 12_i32,
+    ///     "a borrowed document": { "a key": true },
+    ///     "an owned document": { "a key": true },
+    /// };
+    ///
+    /// assert_eq!(Document::try_from(doc)?, expected);
+    /// # }
+    /// # Ok::<(), Error>(())
+    /// ```
+    #[cfg(feature = "unstable-convert")]
+    pub fn append_element<F: crate::convert::element::ElementFormat>(
+        &mut self,
+        key: impl AsRef<CStr>,
+        value: impl crate::convert::IntoElementBytes<F>,
+    ) -> Result<()> {
+        let mut guard = AppendGuard::new(&mut self.data);
+        guard.append(key.as_ref(), |data| value.append_element_bytes(data))?;
+        guard.commit();
+        Ok(())
+    }
+}
+
+struct AppendGuard<'a> {
+    data: &'a mut Vec<u8>,
+    old_len: usize,
+}
+
+impl<'a> AppendGuard<'a> {
+    fn new(data: &'a mut Vec<u8>) -> Self {
+        data.pop();
+        let old_len = data.len();
+        Self { data, old_len }
+    }
+
+    fn append(
+        &mut self,
+        name: &CStr,
+        value_fn: impl FnOnce(&mut Vec<u8>) -> Result<ElementType>,
+    ) -> Result<()> {
+        let type_off = self.data.len();
+        self.data.push(0); // placeholder element type
+        name.append_to(self.data);
+        let t = value_fn(self.data)?;
+        self.data[type_off] = t as u8;
+        Ok(())
+    }
+
+    fn commit(self) {
+        self.data.push(0);
+        let len = (self.data.len() as i32).to_le_bytes();
+        self.data[0..4].copy_from_slice(&len);
+        std::mem::forget(self);
+    }
+}
+
+impl Drop for AppendGuard<'_> {
+    fn drop(&mut self) {
+        self.data.truncate(self.old_len);
+        self.data.push(0);
     }
 }
 

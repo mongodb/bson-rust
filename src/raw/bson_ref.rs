@@ -680,6 +680,18 @@ impl<'a> RawBinaryRef<'a> {
     }
 }
 
+impl<'a> From<RawBinaryRef<'a>> for Binary {
+    fn from(value: RawBinaryRef<'a>) -> Self {
+        value.to_binary()
+    }
+}
+
+impl<'a> From<&'a Binary> for RawBinaryRef<'a> {
+    fn from(value: &'a Binary) -> Self {
+        value.as_raw_binary()
+    }
+}
+
 #[cfg(feature = "serde")]
 impl<'de: 'a, 'a> serde::Deserialize<'de> for RawBinaryRef<'a> {
     fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>

@@ -1,8 +1,8 @@
 //! Support for the `facet` crate.
 
 pub(crate) mod opaque;
-mod parse;
-mod ser;
+pub(crate) mod parse;
+pub(crate) mod ser;
 
 use facet::Facet;
 
