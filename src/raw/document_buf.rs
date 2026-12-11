@@ -238,11 +238,9 @@ impl RawDocumentBuf {
     /// ```
     pub fn extend(&mut self, other: impl AsRef<RawDocument>) {
         let other = other.as_ref().as_bytes();
-        self.data.pop();
-        let mut writer = DocWriter::resume(&mut self.data, 0);
-        writer
-            .buffer()
-            .extend_from_slice(&other[4..other.len() - 1]);
+        let guard = AppendGuard::new(&mut self.data);
+        guard.data.extend_from_slice(&other[4..other.len() - 1]);
+        guard.commit();
     }
 
     /// Append a key value pair to the end of the document without checking to see if
