@@ -1,5 +1,3 @@
-use core::str;
-
 use crate::{
     RawBson,
     error::{Error, Result},
@@ -30,10 +28,10 @@ use crate::{
 /// // bson::raw::CStr does not:
 /// let invalid: &bson::raw::CStr = cstr!("foo\0bar");  // will not compile
 /// ```
-#[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(transparent)]
 pub struct CStr {
-    data: [u8],
+    data: str,
 }
 
 impl<'a> TryFrom<&'a str> for &'a CStr {
@@ -58,15 +56,14 @@ impl CStr {
     }
 
     const fn from_str_unchecked(value: &str) -> &Self {
-        // Safety: the conversion is safe because CStr is repr(transparent), and the deref is safe
-        // because the pointer came from a safe reference.
-        unsafe { &*(value.as_bytes() as *const [u8] as *const CStr) }
+        // SAFETY: CStr is transparent over str. The cast preserves the length
+        // and the returned reference borrows value for the same lifetime.
+        unsafe { &*(value as *const str as *const CStr) }
     }
 
     /// View the buffer as a Rust `&str`.
     pub fn as_str(&self) -> &str {
-        // Safety: the only way to constrct a CStr is from a valid &str.
-        unsafe { str::from_utf8_unchecked(&self.data) }
+        &self.data
     }
 
     /// The length in bytes of the buffer.
@@ -90,7 +87,7 @@ impl CStr {
     }
 
     pub(crate) fn append_to(&self, buf: &mut Vec<u8>) {
-        buf.extend(&self.data);
+        buf.extend_from_slice(self.data.as_bytes());
         buf.push(0);
     }
 }
@@ -110,6 +107,15 @@ impl PartialEq<CString> for CStr {
 impl PartialEq<String> for CStr {
     fn eq(&self, other: &String) -> bool {
         self.as_str() == other.as_str()
+    }
+}
+
+impl std::fmt::Debug for CStr {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Keep the byte-oriented output from the original [u8] representation.
+        f.debug_struct("CStr")
+            .field("data", &self.data.as_bytes())
+            .finish()
     }
 }
 
