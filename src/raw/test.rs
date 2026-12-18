@@ -29,6 +29,19 @@ fn test_decimal128_doesnt_panic_on_bad_codepoint_boundary() {
 }
 
 #[test]
+fn lookup_cstring_by_borrowed_key() {
+    use std::{collections::HashMap, hash::BuildHasher};
+
+    let mut map = HashMap::new();
+    for key in [cstr!(""), cstr!("name"), cstr!("café")] {
+        let owned = key.to_owned();
+        assert_eq!(map.hasher().hash_one(&owned), map.hasher().hash_one(key));
+        map.insert(owned, key.len());
+        assert_eq!(map.get(key), Some(&key.len()));
+    }
+}
+
+#[test]
 fn string_from_document() {
     let rawdoc = rawdoc! {
         "this": "first",
