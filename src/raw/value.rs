@@ -40,7 +40,11 @@ pub(crate) struct RawValue<'a> {
 }
 
 impl<'a> RawValue<'a> {
-    #[cfg(any(feature = "serde", feature = "facet-unstable"))]
+    #[cfg(any(
+        feature = "serde",
+        feature = "facet-unstable",
+        feature = "unstable-convert-direct"
+    ))]
     pub(crate) fn new(kind: ElementType, bytes: &'a [u8]) -> Self {
         Self {
             kind,

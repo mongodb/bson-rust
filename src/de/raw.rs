@@ -66,14 +66,18 @@ impl<'de> RawDeserializer<'de> {
     /// structure of the bytes is invalid.
     pub fn new(buf: &'de [u8]) -> Result<Self> {
         RawDocument::from_bytes(buf)?;
-        Ok(Self {
-            element: RawElement::toplevel(buf),
+        Ok(Self::new_typed(buf, ElementType::EmbeddedDocument))
+    }
+
+    pub(crate) fn new_typed(buf: &'de [u8], elt: ElementType) -> Self {
+        Self {
+            element: RawElement::toplevel(buf, elt),
             options: DeserializerOptions {
                 utf8_lossy: false,
                 human_readable: false,
                 depth: 0,
             },
-        })
+        }
     }
 
     fn value(&self) -> Result<RawBsonRef<'de>> {

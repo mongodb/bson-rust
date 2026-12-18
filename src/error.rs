@@ -12,6 +12,8 @@ pub use oid::ObjectIdErrorKind;
 pub use uuid::UuidErrorKind;
 pub use value_access::ValueAccessErrorKind;
 
+use crate::spec::ElementType;
+
 /// The result type for all methods that can return an error in the `bson` crate.
 pub type Result<T> = std::result::Result<T, Error>;
 
@@ -164,6 +166,14 @@ pub enum ErrorKind {
     #[error("Recursion limit reached")]
     #[non_exhaustive]
     RecursionLimit {},
+
+    /// An unexpected element type was encountered.
+    #[error("An unexpected element type was encountered: {el_type:?}")]
+    #[non_exhaustive]
+    UnexpectedElementType {
+        /// The element type that was encountered.
+        el_type: ElementType,
+    },
 }
 
 impl From<ErrorKind> for Error {
@@ -278,5 +288,10 @@ impl Error {
     #[cfg(all(test, not(feature = "unbounded-depth")))]
     pub(crate) fn is_recursion_limit(&self) -> bool {
         matches!(self.kind, ErrorKind::RecursionLimit { .. })
+    }
+
+    #[cfg(feature = "unstable-convert-direct")]
+    pub(crate) fn unexpected_element_type(el_type: ElementType) -> Self {
+        ErrorKind::UnexpectedElementType { el_type }.into()
     }
 }

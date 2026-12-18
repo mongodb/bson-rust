@@ -53,7 +53,7 @@ pub fn serialize_to_buffer<'facet, T: Facet<'facet> + ?Sized>(
 }
 
 #[derive(Debug)]
-struct Serializer<'a> {
+pub(crate) struct Serializer<'a> {
     /// The output buffer.
     bytes: &'a mut Vec<u8>,
     /// A stack of document size offsets into the buffer for documents that are in the process of
@@ -67,15 +67,18 @@ struct Serializer<'a> {
     /// A stack of index values for arrays in the process of being written.  The current array will
     /// increment the top value to synthesize a string key and pop it off when the array is closed.
     array_ix: Vec<usize>,
+    /// The type of the toplevel value.
+    pub(crate) toplevel: Option<ElementType>,
 }
 
 impl<'a> Serializer<'a> {
-    fn new(bytes: &'a mut Vec<u8>) -> Self {
+    pub(crate) fn new(bytes: &'a mut Vec<u8>) -> Self {
         Self {
             bytes,
             doc_size_pos: vec![],
             elem_type_pos: None,
             array_ix: vec![],
+            toplevel: None,
         }
     }
 
@@ -88,9 +91,13 @@ impl<'a> Serializer<'a> {
             self.field_key(&ix.to_string())?;
             self.array_ix.push(ix + 1);
         }
-        // write the type for a non-toplevel value
+        // record the type
         if let Some(type_pos) = self.elem_type_pos.take() {
+            // non-toplevel: write the tag byte
             self.bytes[type_pos] = t as u8;
+        } else {
+            // toplevel: record for possible later use
+            self.toplevel = Some(t);
         }
 
         Ok(())
@@ -261,8 +268,11 @@ impl facet_format::FormatSerializer for Serializer<'_> {
     }
 
     fn begin_seq(&mut self) -> Result<()> {
+        // Record the array's own type (and synthesize its key if it is an element of an enclosing
+        // array) before pushing its index counter.
+        self.begin_doc(true)?;
         self.array_ix.push(0);
-        self.begin_doc(true)
+        Ok(())
     }
 
     fn end_seq(&mut self) -> Result<()> {

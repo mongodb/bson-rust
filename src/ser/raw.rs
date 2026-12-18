@@ -37,6 +37,8 @@ pub struct RawSerializer<'a> {
     hint: SerializerHint,
 
     human_readable: bool,
+
+    toplevel: Toplevel,
 }
 
 /// Various bits of information that the serialized type can provide to the serializer to
@@ -55,6 +57,12 @@ enum SerializerHint {
     RawArray,
 }
 
+#[derive(Debug, Clone, Copy)]
+enum Toplevel {
+    Document,
+    Value(Option<ElementType>),
+}
+
 impl SerializerHint {
     fn take(&mut self) -> SerializerHint {
         std::mem::replace(self, SerializerHint::None)
@@ -71,6 +79,26 @@ impl<'a> RawSerializer<'a> {
             type_index: start_index,
             hint: SerializerHint::None,
             human_readable: false,
+            toplevel: Toplevel::Document,
+        }
+    }
+
+    pub(crate) fn new_value(bytes: &'a mut Vec<u8>) -> Self {
+        let start_index = bytes.len();
+        Self {
+            bytes,
+            start_index,
+            type_index: start_index,
+            hint: SerializerHint::None,
+            human_readable: false,
+            toplevel: Toplevel::Value(None),
+        }
+    }
+
+    pub(crate) fn value_type(&self) -> Option<ElementType> {
+        match self.toplevel {
+            Toplevel::Value(t) => t,
+            _ => None,
         }
     }
 
@@ -85,15 +113,25 @@ impl<'a> RawSerializer<'a> {
     #[inline]
     fn update_element_type(&mut self, t: ElementType) -> Result<()> {
         if self.type_index == self.start_index {
-            if matches!(t, ElementType::EmbeddedDocument) {
-                // don't need to set the element type for the top level document
-                return Ok(());
-            } else {
-                return Err(Error::custom(format!(
-                    "attempted to encode a non-document type at the top level: {:?}",
-                    t
-                )));
-            }
+            return match self.toplevel {
+                Toplevel::Document => {
+                    if t == ElementType::EmbeddedDocument {
+                        // don't need to set the element type for the top level document
+                        Ok(())
+                    } else {
+                        Err(Error::custom(format!(
+                            "attempted to encode a non-document type at the top level: {t:?}"
+                        )))
+                    }
+                }
+                Toplevel::Value(None) => {
+                    self.toplevel = Toplevel::Value(Some(t));
+                    Ok(())
+                }
+                Toplevel::Value(Some(tt)) => Err(Error::custom(format!(
+                    "attempted to overwrite top level type {tt:?} with {t:?}"
+                ))),
+            };
         }
 
         self.bytes[self.type_index] = t as u8;

@@ -12,10 +12,6 @@ impl<'a> DocWriter<'a> {
         Self { data, start }
     }
 
-    pub(crate) fn resume(data: &'a mut Vec<u8>, start: usize) -> Self {
-        Self { data, start }
-    }
-
     pub(crate) fn append_key(&mut self, element_type: ElementType, name: &CStr) {
         self.data.push(element_type as u8);
         name.append_to(self.data);
