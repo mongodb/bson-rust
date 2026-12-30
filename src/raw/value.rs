@@ -124,15 +124,18 @@ impl<'a> RawValue<'a> {
                 id: self.get_oid_at(self.bytes.len() - 12)?,
             }),
             ElementType::RegularExpression => {
-                let pattern = String::from_utf8_lossy(cstring_bytes(self.bytes)?).into_owned();
-                let pattern_len = pattern.len();
+                let pattern_bytes = cstring_bytes(self.bytes)?;
+                // The options follow the pattern's raw bytes; using the
+                // lossily decoded length here would shift the offset
+                // whenever the pattern is not valid UTF-8.
+                let options_bytes = cstring_bytes(&self.bytes[pattern_bytes.len() + 1..])?;
                 Utf8LossyBson::RegularExpression(crate::Regex {
-                    pattern: pattern.try_into()?,
-                    options: String::from_utf8_lossy(cstring_bytes(
-                        &self.bytes[pattern_len + 1..],
-                    )?)
-                    .into_owned()
-                    .try_into()?,
+                    pattern: String::from_utf8_lossy(pattern_bytes)
+                        .into_owned()
+                        .try_into()?,
+                    options: String::from_utf8_lossy(options_bytes)
+                        .into_owned()
+                        .try_into()?,
                 })
             }
             _ => return Ok(None),
