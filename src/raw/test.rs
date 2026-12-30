@@ -172,6 +172,64 @@ fn code_with_scope_invalid_utf8_lossy() {
 }
 
 #[test]
+fn regex_invalid_utf8_lossy() {
+    // A regex value is two cstrings. Neither the pattern nor the options may
+    // be validated as UTF-8 merely to size the element during iteration, or
+    // the lossy conversion below can never run; and the options must be
+    // located by the pattern's raw byte length, since its lossily decoded
+    // form is longer whenever it holds invalid sequences.
+    fn regex_doc(pattern: &[u8], options: &[u8]) -> Vec<u8> {
+        let mut body = vec![0x0b, b'r', 0];
+        body.extend_from_slice(pattern);
+        body.push(0);
+        body.extend_from_slice(options);
+        body.push(0);
+        let mut bytes = ((4 + body.len() + 1) as i32).to_le_bytes().to_vec();
+        bytes.extend(body);
+        bytes.push(0);
+        bytes
+    }
+
+    for (pattern, options, expected_pattern, expected_options) in [
+        (&b"abc"[..], &b"i"[..], "abc", "i"),
+        (&b"\xff\xff"[..], &b"i"[..], "\u{FFFD}\u{FFFD}", "i"),
+        (&b"abc"[..], &b"\xff"[..], "abc", "\u{FFFD}"),
+    ] {
+        let bytes = regex_doc(pattern, options);
+        let raw = RawDocument::from_bytes(&bytes).expect("raw document");
+
+        let elem = raw
+            .iter_elements()
+            .next()
+            .expect("one element")
+            .expect("iteration should not validate the regex as UTF-8");
+        if pattern == b"abc" && options == b"i" {
+            assert!(elem.value().is_ok());
+        } else {
+            // Strict parsing still rejects the invalid sequences.
+            assert!(elem.value().is_err());
+            assert!(Document::try_from(raw).is_err());
+        }
+        match elem.value_utf8_lossy().expect("lossy value") {
+            RawBson::RegularExpression(regex) => {
+                assert_eq!(regex.pattern.as_str(), expected_pattern);
+                assert_eq!(regex.options.as_str(), expected_options);
+            }
+            other => panic!("unexpected value: {:?}", other),
+        }
+
+        let lossy: Utf8Lossy<Document> = raw.try_into().expect("lossy conversion");
+        match lossy.0.get("r").expect("missing key") {
+            Bson::RegularExpression(regex) => {
+                assert_eq!(regex.pattern.as_str(), expected_pattern);
+                assert_eq!(regex.options.as_str(), expected_options);
+            }
+            other => panic!("unexpected value: {:?}", other),
+        }
+    }
+}
+
+#[test]
 fn f64() {
     #![allow(clippy::float_cmp)]
 
