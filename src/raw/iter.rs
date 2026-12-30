@@ -8,6 +8,7 @@ use crate::{
         Error,
         MIN_BSON_DOCUMENT_SIZE,
         Result,
+        cstring_bytes_with_max_len,
         read_cstring_with_max_len,
         value::RawValue,
     },
@@ -262,9 +263,13 @@ impl RawIter<'_> {
             ElementType::Array => self.next_document_len(offset)?,
             ElementType::Binary => self.get_next_length_at(offset)? + 4 + 1,
             ElementType::RegularExpression => {
+                // Only the lengths are needed here; validating the pattern and
+                // options as UTF-8 is left to value parsing, so that the
+                // UTF-8-lossy conversion can still handle invalid sequences
+                // the way it does for the other string-like types.
                 let pattern =
-                    read_cstring_with_max_len(&self.bytes[offset..], self.max_cstr_parse_len)?;
-                let options = read_cstring_with_max_len(
+                    cstring_bytes_with_max_len(&self.bytes[offset..], self.max_cstr_parse_len)?;
+                let options = cstring_bytes_with_max_len(
                     &self.bytes[offset + pattern.len() + 1..],
                     self.max_cstr_parse_len,
                 )?;
