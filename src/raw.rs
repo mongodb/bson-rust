@@ -357,9 +357,13 @@ pub(crate) fn read_cstring(buf: &[u8]) -> Result<&CStr> {
     read_cstring_with_max_len(buf, None)
 }
 
-/// Reads a cstring from the start of `buf`, returning an error if no null terminator is found
-/// within the first `max_parse_len + 1` bytes.
-pub(crate) fn read_cstring_with_max_len(buf: &[u8], max_parse_len: Option<usize>) -> Result<&CStr> {
+/// Reads the bytes of a cstring from the start of `buf` without validating
+/// them as UTF-8, returning an error if no null terminator is found within
+/// the first `max_parse_len + 1` bytes.
+pub(crate) fn cstring_bytes_with_max_len(
+    buf: &[u8],
+    max_parse_len: Option<usize>,
+) -> Result<&[u8]> {
     let end = max_parse_len
         .map(|len| std::cmp::min(len.saturating_add(1), buf.len()))
         .unwrap_or(buf.len());
@@ -376,6 +380,13 @@ pub(crate) fn read_cstring_with_max_len(buf: &[u8], max_parse_len: Option<usize>
         }
         return Err(Error::malformed_bytes("expected null terminator"));
     };
-    let s = try_to_str(&buf[..index])?;
+    Ok(&buf[..index])
+}
+
+/// Reads a cstring from the start of `buf`, returning an error if no null terminator is found
+/// within the first `max_parse_len + 1` bytes.
+pub(crate) fn read_cstring_with_max_len(buf: &[u8], max_parse_len: Option<usize>) -> Result<&CStr> {
+    let bytes = cstring_bytes_with_max_len(buf, max_parse_len)?;
+    let s = try_to_str(bytes)?;
     s.try_into()
 }
