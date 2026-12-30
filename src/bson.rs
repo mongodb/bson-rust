@@ -1204,6 +1204,34 @@ pub struct Regex {
 }
 
 impl Regex {
+    /// Escapes literal text for a MongoDB regular expression outside a character class.
+    /// Embedded nulls are encoded as `\x00` so the result is a valid BSON cstring.
+    ///
+    /// ```
+    /// use bson::Regex;
+    ///
+    /// let prefix = Regex::escape("a+b.");
+    /// assert_eq!(format!("^{prefix}"), r"^a\+b\.");
+    /// ```
+    pub fn escape(text: &str) -> CString {
+        // Include '#' and Unicode Pattern_White_Space for the 'x' option.
+        const SPECIAL: &str =
+            "\\.^$|?*+()[]{}# \t\n\x0b\x0c\r\u{85}\u{200e}\u{200f}\u{2028}\u{2029}";
+
+        let mut escaped = String::with_capacity(text.len());
+        for ch in text.chars() {
+            if ch == '\0' {
+                escaped.push_str(r"\x00");
+                continue;
+            }
+            if SPECIAL.contains(ch) {
+                escaped.push('\\');
+            }
+            escaped.push(ch);
+        }
+        CString::from_string_unchecked(escaped)
+    }
+
     #[cfg(any(test, feature = "serde", feature = "facet-unstable"))]
     pub(crate) fn from_strings(
         pattern: impl AsRef<str>,

@@ -105,6 +105,15 @@ fn test_display_timestamp_type() {
 }
 
 #[test]
+fn regex_escape() {
+    assert_eq!(Regex::escape("").as_str(), "");
+    assert_eq!(Regex::escape("café\0f").as_str(), r"café\x00f");
+    for ch in "\\.^$|?*+()[]{}# \t\n\u{200e}".chars() {
+        assert_eq!(Regex::escape(&ch.to_string()).as_str(), format!("\\{ch}"));
+    }
+}
+
+#[test]
 fn test_display_regex_type() {
     let x = Regex {
         pattern: cstr!("pattern").into(),
