@@ -3,6 +3,7 @@ use serde::{Serialize, ser::Impossible};
 use crate::{
     RawBsonRef,
     error::{Error, Result},
+    raw::{CStr, append_index_key},
 };
 
 use super::RawSerializer;
@@ -29,30 +30,28 @@ impl<'a, 'b> DocumentSerializer<'a, 'b> {
         }
     }
 
-    /// Serialize a document key using the provided closure.
-    fn serialize_doc_key_custom<F: FnOnce(&mut RawSerializer<'b>) -> Result<()>>(
-        &mut self,
-        f: F,
-    ) -> Result<()> {
-        // push a dummy element type for now, will update this once we serialize the value
-        self.root_serializer.reserve_element_type();
-        f(self.root_serializer)?;
-        self.num_keys_serialized += 1;
-        Ok(())
-    }
-
     /// Serialize a document key to string using [`KeySerializer`].
     fn serialize_doc_key<T>(&mut self, key: &T) -> Result<()>
     where
         T: serde::Serialize + ?Sized,
     {
-        self.serialize_doc_key_custom(|rs| {
-            key.serialize(KeySerializer {
-                root_serializer: rs,
-            })?;
-            Ok(())
+        // push a dummy element type for now, will update this once we serialize the value
+        self.root_serializer.reserve_element_type();
+        key.serialize(KeySerializer {
+            root_serializer: self.root_serializer,
         })?;
+        self.num_keys_serialized += 1;
         Ok(())
+    }
+
+    /// Serialize the index of the next element as the key.
+    #[inline]
+    fn serialize_index_key(&mut self) {
+        let rs = &mut *self.root_serializer;
+        rs.type_index = rs.bytes.len();
+        // the element type is a placeholder, as in `reserve_element_type`
+        append_index_key(rs.bytes, 0, self.num_keys_serialized);
+        self.num_keys_serialized += 1;
     }
 
     pub(crate) fn end_doc(self) -> crate::ser::Result<DocumentSerializationResult<'a, 'b>> {
@@ -73,13 +72,7 @@ impl serde::ser::SerializeSeq for DocumentSerializer<'_, '_> {
     where
         T: serde::Serialize + ?Sized,
     {
-        let index = self.num_keys_serialized;
-        self.serialize_doc_key_custom(|rs| {
-            use std::io::Write;
-            write!(&mut rs.bytes, "{}", index)?;
-            rs.bytes.push(0);
-            Ok(())
-        })?;
+        self.serialize_index_key();
         value.serialize(&mut *self.root_serializer)
     }
 
@@ -125,7 +118,9 @@ impl serde::ser::SerializeStruct for DocumentSerializer<'_, '_> {
     where
         T: serde::Serialize + ?Sized,
     {
-        self.serialize_doc_key(key)?;
+        self.root_serializer.reserve_element_type();
+        CStr::from_str(key)?.append_to(self.root_serializer.bytes);
+        self.num_keys_serialized += 1;
         value.serialize(&mut *self.root_serializer)
     }
 
@@ -145,7 +140,7 @@ impl serde::ser::SerializeTuple for DocumentSerializer<'_, '_> {
     where
         T: serde::Serialize + ?Sized,
     {
-        self.serialize_doc_key(&self.num_keys_serialized.to_string())?;
+        self.serialize_index_key();
         value.serialize(&mut *self.root_serializer)
     }
 
@@ -165,7 +160,7 @@ impl serde::ser::SerializeTupleStruct for DocumentSerializer<'_, '_> {
     where
         T: serde::Serialize + ?Sized,
     {
-        self.serialize_doc_key(&self.num_keys_serialized.to_string())?;
+        self.serialize_index_key();
         value.serialize(&mut *self.root_serializer)
     }
 

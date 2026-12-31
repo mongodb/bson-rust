@@ -24,6 +24,9 @@ const TIMESTAMP_OFFSET: usize = 0;
 const PROCESS_ID_OFFSET: usize = TIMESTAMP_OFFSET + TIMESTAMP_SIZE;
 const COUNTER_OFFSET: usize = PROCESS_ID_OFFSET + PROCESS_ID_SIZE;
 
+/// The length of an [`ObjectId`] formatted as a hexadecimal string.
+const HEX_LEN: usize = 24;
+
 const MAX_U24: usize = 0xFF_FFFF;
 
 static OID_COUNTER: LazyLock<AtomicUsize> =
@@ -105,6 +108,43 @@ pub struct ObjectId {
     id: [u8; 12],
 }
 
+/// The hexadecimal representation of an [`ObjectId`], stored inline.
+pub(crate) struct ObjectIdHex([u8; HEX_LEN]);
+
+impl ObjectIdHex {
+    pub(crate) fn as_str(&self) -> &str {
+        // Unwrap safety: hexadecimal digits are always valid UTF-8.
+        std::str::from_utf8(&self.0).unwrap()
+    }
+}
+
+/// Decode the hexadecimal representation of an [`ObjectId`], returning `None` if it contains any
+/// other character. There are no branches on the individual digits, which lets the compiler
+/// vectorize this.
+fn decode_hex(hex: &[u8; HEX_LEN]) -> Option<[u8; 12]> {
+    const INVALID: u8 = 0xff;
+
+    let digits = hex.map(|c| {
+        let decimal = c.wrapping_sub(b'0');
+        let letter = (c | 0x20).wrapping_sub(b'a');
+        if decimal < 10 {
+            decimal
+        } else if letter < 6 {
+            letter + 10
+        } else {
+            INVALID
+        }
+    });
+    if digits.iter().fold(0, |acc, digit| acc | digit) == INVALID {
+        return None;
+    }
+    let mut id = [0; 12];
+    for (byte, digits) in id.iter_mut().zip(digits.chunks_exact(2)) {
+        *byte = digits[0] << 4 | digits[1];
+    }
+    Some(id)
+}
+
 impl Default for ObjectId {
     fn default() -> Self {
         Self::new()
@@ -173,15 +213,12 @@ impl ObjectId {
     pub fn parse_str(s: impl AsRef<str>) -> Result<ObjectId> {
         let s = s.as_ref();
 
-        let bytes: Vec<u8> =
-            hex::decode(s.as_bytes()).map_err(|e| Error::from_hex_error(e, s.len()))?;
-        if bytes.len() != 12 {
-            Err(Error::oid_invalid_length(bytes.len()))
-        } else {
-            let mut byte_array: [u8; 12] = [0; 12];
-            byte_array[..].copy_from_slice(&bytes[..]);
-            Ok(ObjectId::from_bytes(byte_array))
+        if let Some(id) = s.as_bytes().try_into().ok().and_then(decode_hex) {
+            return Ok(ObjectId::from_bytes(id));
         }
+        // Report invalid characters in preference to an invalid length.
+        let bytes = hex::decode(s).map_err(|e| Error::from_hex_error(e, s.len()))?;
+        Err(Error::oid_invalid_length(bytes.len()))
     }
 
     /// Retrieves the timestamp from an [`ObjectId`].
@@ -201,7 +238,20 @@ impl ObjectId {
 
     /// Convert this [`ObjectId`] to its hex string representation.
     pub fn to_hex(self) -> String {
-        hex::encode(self.id)
+        self.hex().as_str().to_owned()
+    }
+
+    /// Returns the hexadecimal representation of an ObjectId without allocating.
+    pub(crate) fn hex(&self) -> ObjectIdHex {
+        let mut buf = [0; HEX_LEN];
+        for (digits, byte) in buf.chunks_exact_mut(2).zip(self.id) {
+            digits[0] = byte >> 4;
+            digits[1] = byte & 0xf;
+        }
+        for digit in &mut buf {
+            *digit += if *digit < 10 { b'0' } else { b'a' - 10 };
+        }
+        ObjectIdHex(buf)
     }
 
     /// Generates a new timestamp representing the current seconds since epoch.
@@ -245,7 +295,7 @@ impl ObjectId {
 
 impl fmt::Display for ObjectId {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        f.write_str(&self.to_hex())
+        f.write_str(self.hex().as_str())
     }
 }
 

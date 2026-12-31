@@ -13,7 +13,7 @@ use crate::{
     RawBinaryRef,
     RawBsonRef,
     RawDocument,
-    raw::{CStr, RAW_ARRAY_NEWTYPE, RAW_DOCUMENT_NEWTYPE},
+    raw::{CStr, RAW_ARRAY_NEWTYPE, RAW_DOCUMENT_NEWTYPE, write_string},
     ser::{Error, Result},
     serde_helpers::HUMAN_READABLE_NEWTYPE,
     spec::{BinarySubtype, ElementType},
@@ -89,15 +89,20 @@ impl<'a> RawSerializer<'a> {
                 // don't need to set the element type for the top level document
                 return Ok(());
             } else {
-                return Err(Error::custom(format!(
-                    "attempted to encode a non-document type at the top level: {:?}",
-                    t
-                )));
+                return Err(Self::top_level_type_error(t));
             }
         }
 
         self.bytes[self.type_index] = t as u8;
         Ok(())
+    }
+
+    #[cold]
+    fn top_level_type_error(t: ElementType) -> Error {
+        Error::custom(format!(
+            "attempted to encode a non-document type at the top level: {:?}",
+            t
+        ))
     }
 
     /// Write the number of bytes from the given index to the end of the buffer as an i32 length
@@ -108,6 +113,15 @@ impl<'a> RawSerializer<'a> {
             .map_err(|_| Error::serialization("value exceeds maximum BSON length"))?;
         let portion = &mut self.bytes[at..at + 4];
         portion.copy_from_slice(&length.to_le_bytes());
+        Ok(())
+    }
+
+    /// Serialize a value whose encoding is a fixed number of bytes. Unlike `serialize_raw`, this is
+    /// small enough to be inlined into the loop over the elements of an array.
+    #[inline]
+    fn serialize_fixed<const N: usize>(&mut self, t: ElementType, bytes: [u8; N]) -> Result<()> {
+        self.update_element_type(t)?;
+        self.bytes.extend_from_slice(&bytes);
         Ok(())
     }
 
@@ -136,7 +150,7 @@ impl<'a, 'b> serde::Serializer for &'a mut RawSerializer<'b> {
 
     #[inline]
     fn serialize_bool(self, v: bool) -> Result<Self::Ok> {
-        self.serialize_raw(RawBsonRef::Boolean(v))
+        self.serialize_fixed(ElementType::Boolean, [v as u8])
     }
 
     #[inline]
@@ -151,12 +165,12 @@ impl<'a, 'b> serde::Serializer for &'a mut RawSerializer<'b> {
 
     #[inline]
     fn serialize_i32(self, v: i32) -> Result<Self::Ok> {
-        self.serialize_raw(RawBsonRef::Int32(v))
+        self.serialize_fixed(ElementType::Int32, v.to_le_bytes())
     }
 
     #[inline]
     fn serialize_i64(self, v: i64) -> Result<Self::Ok> {
-        self.serialize_raw(RawBsonRef::Int64(v))
+        self.serialize_fixed(ElementType::Int64, v.to_le_bytes())
     }
 
     #[inline]
@@ -191,7 +205,7 @@ impl<'a, 'b> serde::Serializer for &'a mut RawSerializer<'b> {
 
     #[inline]
     fn serialize_f64(self, v: f64) -> Result<Self::Ok> {
-        self.serialize_raw(RawBsonRef::Double(v))
+        self.serialize_fixed(ElementType::Double, v.to_le_bytes())
     }
 
     #[inline]
@@ -203,7 +217,9 @@ impl<'a, 'b> serde::Serializer for &'a mut RawSerializer<'b> {
 
     #[inline]
     fn serialize_str(self, v: &str) -> Result<Self::Ok> {
-        self.serialize_raw(RawBsonRef::String(v))
+        self.update_element_type(ElementType::String)?;
+        write_string(self.bytes, v);
+        Ok(())
     }
 
     #[inline]

@@ -89,7 +89,7 @@ pub fn serialize_to_vec<T>(value: &T) -> Result<Vec<u8>>
 where
     T: Serialize,
 {
-    let mut bytes = Vec::new();
+    let mut bytes = Vec::with_capacity(crate::raw::INITIAL_BUFFER_CAPACITY);
     serialize_to_buffer(value, &mut bytes)?;
     Ok(bytes)
 }

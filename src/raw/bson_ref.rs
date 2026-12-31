@@ -263,21 +263,21 @@ impl<'a> RawBsonRef<'a> {
     #[inline]
     pub(crate) fn append_to(self, dest: &mut Vec<u8>) {
         match self {
-            Self::Int32(val) => dest.extend(val.to_le_bytes()),
-            Self::Int64(val) => dest.extend(val.to_le_bytes()),
-            Self::Double(val) => dest.extend(val.to_le_bytes()),
+            Self::Int32(val) => dest.extend_from_slice(&val.to_le_bytes()),
+            Self::Int64(val) => dest.extend_from_slice(&val.to_le_bytes()),
+            Self::Double(val) => dest.extend_from_slice(&val.to_le_bytes()),
             Self::Binary(b @ RawBinaryRef { subtype, bytes }) => {
                 let len = b.len();
-                dest.extend(len.to_le_bytes());
+                dest.extend_from_slice(&len.to_le_bytes());
                 dest.push(subtype.into());
                 if let BinarySubtype::BinaryOld = subtype {
-                    dest.extend((len - 4).to_le_bytes())
+                    dest.extend_from_slice(&(len - 4).to_le_bytes())
                 }
-                dest.extend(bytes);
+                dest.extend_from_slice(bytes);
             }
             Self::String(s) => write_string(dest, s),
-            Self::Array(raw_array) => dest.extend(raw_array.as_bytes()),
-            Self::Document(raw_document) => dest.extend(raw_document.as_bytes()),
+            Self::Array(raw_array) => dest.extend_from_slice(raw_array.as_bytes()),
+            Self::Document(raw_document) => dest.extend_from_slice(raw_document.as_bytes()),
             Self::Boolean(b) => dest.push(b as u8),
             Self::RegularExpression(re) => {
                 re.pattern.append_to(dest);
@@ -286,18 +286,18 @@ impl<'a> RawBsonRef<'a> {
             Self::JavaScriptCode(js) => write_string(dest, js),
             Self::JavaScriptCodeWithScope(code_w_scope) => {
                 let len = code_w_scope.len();
-                dest.extend(len.to_le_bytes());
+                dest.extend_from_slice(&len.to_le_bytes());
                 write_string(dest, code_w_scope.code);
-                dest.extend(code_w_scope.scope.as_bytes());
+                dest.extend_from_slice(code_w_scope.scope.as_bytes());
             }
-            Self::Timestamp(ts) => dest.extend(ts.to_le_bytes()),
-            Self::ObjectId(oid) => dest.extend(oid.bytes()),
-            Self::DateTime(dt) => dest.extend(dt.timestamp_millis().to_le_bytes()),
+            Self::Timestamp(ts) => dest.extend_from_slice(&ts.to_le_bytes()),
+            Self::ObjectId(oid) => dest.extend_from_slice(&oid.bytes()),
+            Self::DateTime(dt) => dest.extend_from_slice(&dt.timestamp_millis().to_le_bytes()),
             Self::Symbol(s) => write_string(dest, s),
-            Self::Decimal128(d) => dest.extend(d.bytes()),
+            Self::Decimal128(d) => dest.extend_from_slice(&d.bytes()),
             Self::DbPointer(dbp) => {
                 write_string(dest, dbp.namespace);
-                dest.extend(dbp.id.bytes());
+                dest.extend_from_slice(&dbp.id.bytes());
             }
             Self::Null | Self::Undefined | Self::MinKey | Self::MaxKey => {}
         }

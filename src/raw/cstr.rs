@@ -55,7 +55,7 @@ impl CStr {
         value.try_into()
     }
 
-    const fn from_str_unchecked(value: &str) -> &Self {
+    pub(crate) const fn from_str_unchecked(value: &str) -> &Self {
         // SAFETY: CStr is transparent over str. The cast preserves the length
         // and the returned reference borrows value for the same lifetime.
         unsafe { &*(value as *const str as *const CStr) }

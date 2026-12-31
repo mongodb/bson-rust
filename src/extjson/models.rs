@@ -118,6 +118,15 @@ impl From<&i64> for Int64 {
     }
 }
 
+/// Serializes identically to [`Int64`] without requiring an owned string.
+#[cfg(feature = "serde")]
+#[derive(Serialize)]
+#[serde(rename = "Int64")]
+pub(crate) struct BorrowedInt64<'a> {
+    #[serde(rename = "$numberLong")]
+    pub(crate) value: &'a str,
+}
+
 #[derive(Debug)]
 #[cfg_attr(feature = "serde", derive(Deserialize), serde(deny_unknown_fields))]
 #[cfg_attr(

@@ -741,3 +741,24 @@ mod serde_path_to_error {
         assert_eq!(path.to_string(), "two.value");
     }
 }
+
+#[test]
+fn datetime_and_object_id_bytes() {
+    let oid = ObjectId::parse_str("0123456789abcdefABCDEF00").unwrap();
+    for millis in [0, 9, 10, -1, -10, 1_735_000_000_000, i64::MAX, i64::MIN] {
+        let dt = DateTime::from_millis(millis);
+        let doc = doc! { "_id": oid, "dt": dt };
+
+        let bytes = crate::serialize_to_vec(&doc).unwrap();
+        assert_eq!(bytes, doc.to_vec().unwrap());
+
+        // the representation in other formats goes through the same code
+        assert_eq!(
+            serde_json::to_value(&doc).unwrap(),
+            json!({
+                "_id": { "$oid": "0123456789abcdefabcdef00" },
+                "dt": { "$date": { "$numberLong": millis.to_string() } },
+            })
+        );
+    }
+}

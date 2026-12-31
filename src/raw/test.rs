@@ -736,3 +736,29 @@ fn max_cstr_parse_len() {
     };
     assert!(matches!(error.kind, ErrorKind::TooLongCStr { .. }));
 }
+
+#[test]
+fn array_index_keys() {
+    // covers every key length handled by `append_index_key`, including the general case
+    const LEN: i32 = 10_002;
+
+    let expected: Vec<String> = (0..LEN).map(|i| i.to_string()).collect();
+    let keys = |doc: &RawDocument| -> Vec<String> {
+        doc.iter()
+            .map(|elem| elem.unwrap().0.as_str().to_owned())
+            .collect()
+    };
+
+    let raw_array: RawArrayBuf = (0..LEN).collect();
+    assert_eq!(keys(&RawDocumentBuf::from(raw_array.clone())), expected);
+
+    let doc = doc! { "a": (0..LEN).collect::<Vec<_>>() };
+    let from_document = RawDocumentBuf::try_from(&doc).unwrap();
+    assert_eq!(from_document.get_array("a").unwrap(), raw_array.as_ref());
+
+    #[cfg(feature = "serde")]
+    {
+        let from_serde = crate::serialize_to_raw_document_buf(&doc).unwrap();
+        assert_eq!(from_serde, from_document);
+    }
+}
