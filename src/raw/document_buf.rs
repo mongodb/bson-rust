@@ -302,7 +302,7 @@ impl TryFrom<&Document> for RawDocumentBuf {
     type Error = crate::error::Error;
 
     fn try_from(doc: &Document) -> std::result::Result<Self, Self::Error> {
-        let mut out = vec![];
+        let mut out = Vec::with_capacity(crate::raw::INITIAL_BUFFER_CAPACITY);
         doc.append_to(&mut out)?;
         RawDocumentBuf::from_bytes(out)
     }

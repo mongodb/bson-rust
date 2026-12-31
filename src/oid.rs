@@ -24,6 +24,9 @@ const TIMESTAMP_OFFSET: usize = 0;
 const PROCESS_ID_OFFSET: usize = TIMESTAMP_OFFSET + TIMESTAMP_SIZE;
 const COUNTER_OFFSET: usize = PROCESS_ID_OFFSET + PROCESS_ID_SIZE;
 
+/// The length of an [`ObjectId`] formatted as a hexadecimal string.
+const HEX_LEN: usize = 24;
+
 const MAX_U24: usize = 0xFF_FFFF;
 
 static OID_COUNTER: LazyLock<AtomicUsize> =
@@ -105,6 +108,16 @@ pub struct ObjectId {
     id: [u8; 12],
 }
 
+/// The hexadecimal representation of an [`ObjectId`], stored inline.
+pub(crate) struct ObjectIdHex([u8; HEX_LEN]);
+
+impl ObjectIdHex {
+    pub(crate) fn as_str(&self) -> &str {
+        // Unwrap safety: hexadecimal digits are always valid UTF-8.
+        std::str::from_utf8(&self.0).unwrap()
+    }
+}
+
 impl Default for ObjectId {
     fn default() -> Self {
         Self::new()
@@ -173,14 +186,14 @@ impl ObjectId {
     pub fn parse_str(s: impl AsRef<str>) -> Result<ObjectId> {
         let s = s.as_ref();
 
-        let bytes: Vec<u8> =
-            hex::decode(s.as_bytes()).map_err(|e| Error::from_hex_error(e, s.len()))?;
-        if bytes.len() != 12 {
-            Err(Error::oid_invalid_length(bytes.len()))
+        if s.len() == HEX_LEN {
+            let mut bytes = [0; 12];
+            hex::decode_to_slice(s, &mut bytes).map_err(|e| Error::from_hex_error(e, s.len()))?;
+            Ok(ObjectId::from_bytes(bytes))
         } else {
-            let mut byte_array: [u8; 12] = [0; 12];
-            byte_array[..].copy_from_slice(&bytes[..]);
-            Ok(ObjectId::from_bytes(byte_array))
+            // Report invalid characters in preference to an invalid length.
+            let bytes = hex::decode(s).map_err(|e| Error::from_hex_error(e, s.len()))?;
+            Err(Error::oid_invalid_length(bytes.len()))
         }
     }
 
@@ -201,7 +214,15 @@ impl ObjectId {
 
     /// Convert this [`ObjectId`] to its hex string representation.
     pub fn to_hex(self) -> String {
-        hex::encode(self.id)
+        self.hex().as_str().to_owned()
+    }
+
+    /// Returns the hexadecimal representation of an ObjectId without allocating.
+    pub(crate) fn hex(&self) -> ObjectIdHex {
+        let mut buf = [0; HEX_LEN];
+        // Unwrap safety: the buffer is exactly twice the length of the id.
+        hex::encode_to_slice(self.id, &mut buf).unwrap();
+        ObjectIdHex(buf)
     }
 
     /// Generates a new timestamp representing the current seconds since epoch.
@@ -245,7 +266,7 @@ impl ObjectId {
 
 impl fmt::Display for ObjectId {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        f.write_str(&self.to_hex())
+        f.write_str(self.hex().as_str())
     }
 }
 

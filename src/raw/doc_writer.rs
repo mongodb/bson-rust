@@ -21,6 +21,11 @@ impl<'a> DocWriter<'a> {
         name.append_to(self.data);
     }
 
+    pub(crate) fn append_index_key(&mut self, element_type: ElementType, index: usize) {
+        self.data.push(element_type as u8);
+        crate::raw::append_index_key(self.data, index);
+    }
+
     pub(crate) fn buffer(&mut self) -> &mut Vec<u8> {
         self.data
     }

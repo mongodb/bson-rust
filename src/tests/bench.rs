@@ -109,3 +109,31 @@ fn facet_bson_deserialize(b: &mut Bencher) {
     let bytes = crate::facet::serialize_to_vec(&WithBson::new()).unwrap();
     b.iter(|| crate::facet::deserialize_from_slice::<WithBson>(&bytes).unwrap());
 }
+
+#[cfg(feature = "serde")]
+#[derive(Serialize)]
+struct Record {
+    #[serde(rename = "_id")]
+    id: crate::oid::ObjectId,
+    name: String,
+    created_at: crate::DateTime,
+    updated_at: crate::DateTime,
+}
+
+#[cfg(feature = "serde")]
+#[bench]
+fn serde_serialize_record(b: &mut Bencher) {
+    let value = Record {
+        id: crate::oid::ObjectId::new(),
+        name: "hello".to_owned(),
+        created_at: crate::DateTime::now(),
+        updated_at: crate::DateTime::now(),
+    };
+    b.iter(|| crate::serialize_to_vec(&value).unwrap());
+}
+
+#[bench]
+fn document_serialize_array(b: &mut Bencher) {
+    let doc = doc! { "embedding": (0..1536).map(f64::from).collect::<Vec<_>>() };
+    b.iter(|| doc.to_vec().unwrap());
+}

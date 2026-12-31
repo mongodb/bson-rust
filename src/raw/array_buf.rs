@@ -92,10 +92,8 @@ impl RawArrayBuf {
     /// ```
     pub fn push(&mut self, value: impl BindRawBsonRef) {
         let len = self.len.get_or_insert_with(|| self.inner.iter().count());
-        self.inner.append(
-            super::CString::from_string_unchecked(len.to_string()),
-            value,
-        );
+        self.inner
+            .append(super::DecimalString::from_u64(*len as u64).as_cstr(), value);
         *len += 1;
     }
 }

@@ -20,7 +20,7 @@ use crate::{
     error::{Error, Result},
     extjson,
     oid::ObjectId,
-    raw::{RAW_ARRAY_NEWTYPE, RAW_DOCUMENT_NEWTYPE, RawDbPointerRef, RawRegexRef},
+    raw::{DecimalString, RAW_ARRAY_NEWTYPE, RAW_DOCUMENT_NEWTYPE, RawDbPointerRef, RawRegexRef},
     serde_helpers::HUMAN_READABLE_NEWTYPE,
     spec::BinarySubtype,
     uuid::UUID_NEWTYPE_NAME,
@@ -35,7 +35,7 @@ impl Serialize for ObjectId {
         S: serde::ser::Serializer,
     {
         let mut ser = serializer.serialize_struct("$oid", 1)?;
-        ser.serialize_field("$oid", &self.to_string())?;
+        ser.serialize_field("$oid", self.hex().as_str())?;
         ser.end()
     }
 }
@@ -688,7 +688,10 @@ impl Serialize for DateTime {
         S: ser::Serializer,
     {
         let mut state = serializer.serialize_struct("$date", 1)?;
-        let body = extjson::models::DateTimeBody::from_millis(self.timestamp_millis());
+        let millis = DecimalString::from_i64(self.timestamp_millis());
+        let body = extjson::models::BorrowedInt64 {
+            value: millis.as_str(),
+        };
         state.serialize_field("$date", &body)?;
         state.end()
     }

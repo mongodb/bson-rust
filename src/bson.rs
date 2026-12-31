@@ -971,10 +971,7 @@ impl Bson {
 pub(crate) fn array_append_to(arr: &Array, buf: &mut Vec<u8>) -> crate::error::Result<()> {
     let mut writer = DocWriter::open(buf);
     for (ix, v) in arr.iter().enumerate() {
-        writer.append_key(
-            v.element_type(),
-            &crate::raw::CString::from_string_unchecked(ix.to_string()),
-        );
+        writer.append_index_key(v.element_type(), ix);
         v.append_to(writer.buffer())?;
     }
     Ok(())
