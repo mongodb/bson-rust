@@ -79,3 +79,49 @@ fn duration_since_full_range() {
         Some(Duration::from_millis(1 << 63))
     );
 }
+
+// The first millisecond after year 9999, which `time` can't represent without `large_dates`.
+#[cfg(feature = "serde")]
+const Y10K_MILLIS: i64 = 253_402_300_800_000;
+
+#[test]
+#[cfg(feature = "serde")]
+fn deserialize_from_document_past_year_9999() {
+    let _guard = LOCK.run_concurrently();
+
+    #[derive(serde::Deserialize)]
+    struct Data {
+        date: crate::DateTime,
+    }
+
+    for date in [
+        crate::DateTime::from_millis(Y10K_MILLIS - 1),
+        crate::DateTime::from_millis(Y10K_MILLIS),
+        crate::DateTime::MAX,
+    ] {
+        let data: Data = crate::deserialize_from_document(doc! { "date": date }).unwrap();
+        assert_eq!(data.date.timestamp_millis(), date.timestamp_millis());
+    }
+}
+
+#[test]
+#[cfg(feature = "serde_json-1")]
+fn relaxed_extjson_past_year_9999() {
+    let _guard = LOCK.run_concurrently();
+
+    let last = crate::Bson::DateTime(crate::DateTime::from_millis(Y10K_MILLIS - 1));
+    assert_eq!(
+        last.into_relaxed_extjson(),
+        serde_json::json!({ "$date": "9999-12-31T23:59:59.999Z" })
+    );
+
+    for millis in [Y10K_MILLIS, i64::MAX] {
+        let date = crate::Bson::DateTime(crate::DateTime::from_millis(millis));
+        let json = date.clone().into_relaxed_extjson();
+        assert_eq!(
+            json,
+            serde_json::json!({ "$date": { "$numberLong": millis.to_string() } })
+        );
+        assert_eq!(crate::Bson::try_from(json).unwrap(), date);
+    }
+}

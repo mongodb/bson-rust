@@ -238,7 +238,10 @@ impl Bson {
                 })
             }
             Bson::ObjectId(v) => json!({"$oid": v.to_hex()}),
-            Bson::DateTime(v) if v.timestamp_millis() >= 0 && v.to_time_0_3().year() <= 9999 => {
+            Bson::DateTime(v)
+                if v.timestamp_millis() >= 0
+                    && v.to_time_opt().is_some_and(|dt| dt.year() <= 9999) =>
+            {
                 json!({
                     // Unwrap safety: timestamps in the guarded range can always be formatted.
                     "$date": v.try_to_rfc3339_string().unwrap(),
