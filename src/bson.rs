@@ -934,9 +934,9 @@ impl Bson {
 
     pub(crate) fn append_to(&self, buf: &mut Vec<u8>) -> crate::error::Result<()> {
         match self {
-            Self::Int32(val) => RawBsonRef::Int32(*val).append_to(buf),
-            Self::Int64(val) => RawBsonRef::Int64(*val).append_to(buf),
-            Self::Double(val) => RawBsonRef::Double(*val).append_to(buf),
+            Self::Int32(val) => buf.extend_from_slice(&val.to_le_bytes()),
+            Self::Int64(val) => buf.extend_from_slice(&val.to_le_bytes()),
+            Self::Double(val) => buf.extend_from_slice(&val.to_le_bytes()),
             Self::Binary(bin) => RawBsonRef::Binary(crate::RawBinaryRef {
                 subtype: bin.subtype,
                 bytes: &bin.bytes,
@@ -971,8 +971,17 @@ impl Bson {
 pub(crate) fn array_append_to(arr: &Array, buf: &mut Vec<u8>) -> crate::error::Result<()> {
     let mut writer = DocWriter::open(buf);
     for (ix, v) in arr.iter().enumerate() {
-        writer.append_index_key(v.element_type(), ix);
-        v.append_to(writer.buffer())?;
+        // Appending numbers here rather than in `append_to` keeps the common case of a large array
+        // of numbers, such as a vector embedding, free of function calls.
+        match v {
+            Bson::Double(n) => writer.append_indexed(ElementType::Double, ix, n.to_le_bytes()),
+            Bson::Int32(n) => writer.append_indexed(ElementType::Int32, ix, n.to_le_bytes()),
+            Bson::Int64(n) => writer.append_indexed(ElementType::Int64, ix, n.to_le_bytes()),
+            _ => {
+                writer.append_index_key(v.element_type(), ix);
+                v.append_to(writer.buffer())?;
+            }
+        }
     }
     Ok(())
 }

@@ -118,6 +118,33 @@ impl ObjectIdHex {
     }
 }
 
+/// Decode the hexadecimal representation of an [`ObjectId`], returning `None` if it contains any
+/// other character. There are no branches on the individual digits, which lets the compiler
+/// vectorize this.
+fn decode_hex(hex: &[u8; HEX_LEN]) -> Option<[u8; 12]> {
+    const INVALID: u8 = 0xff;
+
+    let digits = hex.map(|c| {
+        let decimal = c.wrapping_sub(b'0');
+        let letter = (c | 0x20).wrapping_sub(b'a');
+        if decimal < 10 {
+            decimal
+        } else if letter < 6 {
+            letter + 10
+        } else {
+            INVALID
+        }
+    });
+    if digits.iter().fold(0, |acc, digit| acc | digit) == INVALID {
+        return None;
+    }
+    let mut id = [0; 12];
+    for (byte, digits) in id.iter_mut().zip(digits.chunks_exact(2)) {
+        *byte = digits[0] << 4 | digits[1];
+    }
+    Some(id)
+}
+
 impl Default for ObjectId {
     fn default() -> Self {
         Self::new()
@@ -186,15 +213,12 @@ impl ObjectId {
     pub fn parse_str(s: impl AsRef<str>) -> Result<ObjectId> {
         let s = s.as_ref();
 
-        if s.len() == HEX_LEN {
-            let mut bytes = [0; 12];
-            hex::decode_to_slice(s, &mut bytes).map_err(|e| Error::from_hex_error(e, s.len()))?;
-            Ok(ObjectId::from_bytes(bytes))
-        } else {
-            // Report invalid characters in preference to an invalid length.
-            let bytes = hex::decode(s).map_err(|e| Error::from_hex_error(e, s.len()))?;
-            Err(Error::oid_invalid_length(bytes.len()))
+        if let Some(id) = s.as_bytes().try_into().ok().and_then(decode_hex) {
+            return Ok(ObjectId::from_bytes(id));
         }
+        // Report invalid characters in preference to an invalid length.
+        let bytes = hex::decode(s).map_err(|e| Error::from_hex_error(e, s.len()))?;
+        Err(Error::oid_invalid_length(bytes.len()))
     }
 
     /// Retrieves the timestamp from an [`ObjectId`].
@@ -220,8 +244,13 @@ impl ObjectId {
     /// Returns the hexadecimal representation of an ObjectId without allocating.
     pub(crate) fn hex(&self) -> ObjectIdHex {
         let mut buf = [0; HEX_LEN];
-        // Unwrap safety: the buffer is exactly twice the length of the id.
-        hex::encode_to_slice(self.id, &mut buf).unwrap();
+        for (digits, byte) in buf.chunks_exact_mut(2).zip(self.id) {
+            digits[0] = byte >> 4;
+            digits[1] = byte & 0xf;
+        }
+        for digit in &mut buf {
+            *digit += if *digit < 10 { b'0' } else { b'a' - 10 };
+        }
         ObjectIdHex(buf)
     }
 

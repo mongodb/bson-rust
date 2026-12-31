@@ -21,9 +21,21 @@ impl<'a> DocWriter<'a> {
         name.append_to(self.data);
     }
 
+    #[inline]
     pub(crate) fn append_index_key(&mut self, element_type: ElementType, index: usize) {
-        self.data.push(element_type as u8);
-        crate::raw::append_index_key(self.data, index);
+        crate::raw::append_index_key(self.data, element_type as u8, index);
+    }
+
+    /// Append the array element at `index`, given the fixed-size encoding of its value.
+    #[inline]
+    pub(crate) fn append_indexed<const N: usize>(
+        &mut self,
+        t: ElementType,
+        index: usize,
+        value: [u8; N],
+    ) {
+        self.append_index_key(t, index);
+        self.data.extend_from_slice(&value);
     }
 
     pub(crate) fn buffer(&mut self) -> &mut Vec<u8> {

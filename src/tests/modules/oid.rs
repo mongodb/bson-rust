@@ -73,3 +73,24 @@ fn oid_from_parts() {
     assert_eq!(&oid.bytes()[4..9], &process_id);
     assert_eq!(&oid.bytes()[9..], &counter);
 }
+
+#[test]
+fn hex_matches_hex_crate() {
+    let _guard = LOCK.run_concurrently();
+    let valid = "0123456789abcdefABCDEF09";
+    assert_eq!(
+        ObjectId::parse_str(valid).unwrap().to_hex(),
+        valid.to_lowercase()
+    );
+
+    // every ASCII character, as both the high and the low digit of a byte
+    for c in 0..=0x7f_u8 {
+        for position in [0, 1, 22, 23] {
+            let mut s = valid.to_owned();
+            s.replace_range(position..=position, char::from(c).encode_utf8(&mut [0; 4]));
+            let expected = hex::decode(&s).ok();
+            let actual = ObjectId::parse_str(&s).ok();
+            assert_eq!(actual.map(|oid| oid.bytes().to_vec()), expected, "{s:?}");
+        }
+    }
+}

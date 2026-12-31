@@ -339,6 +339,17 @@ pub(crate) fn reader_to_vec<R: Read>(mut reader: R) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// The two decimal digits of every number below 100.
+const DIGIT_PAIRS: [[u8; 2]; 100] = {
+    let mut pairs = [[0; 2]; 100];
+    let mut i = 0;
+    while i < pairs.len() {
+        pairs[i] = [b'0' + (i / 10) as u8, b'0' + (i % 10) as u8];
+        i += 1;
+    }
+    pairs
+};
+
 /// The decimal representation of a 64-bit integer, stored inline to avoid an allocation.
 pub(crate) struct DecimalString {
     /// Large enough for `u64::MAX` and `i64::MIN`, the longest values. Filled from the end.
@@ -350,14 +361,17 @@ impl DecimalString {
     pub(crate) fn from_u64(mut value: u64) -> Self {
         let mut buf = [0; 20];
         let mut start = buf.len();
-        loop {
-            start -= 1;
-            buf[start] = b'0' + (value % 10) as u8;
-            value /= 10;
-            if value == 0 {
-                return Self { buf, start };
-            }
+        while value >= 100 {
+            start -= 2;
+            buf[start..start + 2].copy_from_slice(&DIGIT_PAIRS[(value % 100) as usize]);
+            value /= 100;
         }
+        start -= 2;
+        buf[start..start + 2].copy_from_slice(&DIGIT_PAIRS[value as usize]);
+        if value < 10 {
+            start += 1;
+        }
+        Self { buf, start }
     }
 
     #[cfg(feature = "serde")]
@@ -380,27 +394,37 @@ impl DecimalString {
     }
 }
 
-/// Append the key of the array element at `index`, including its null terminator.
+/// Append the type and key of the array element at `index`, including the key's null terminator.
 #[inline]
-pub(crate) fn append_index_key(buf: &mut Vec<u8>, index: usize) {
-    let digit = |divisor: usize| b'0' + (index / divisor % 10) as u8;
-
+pub(crate) fn append_index_key(buf: &mut Vec<u8>, element_type: u8, index: usize) {
     // Short keys are written as a single fixed-size array, which is far cheaper than going through
     // an intermediate buffer of variable length.
     match index {
-        0..=9 => buf.extend_from_slice(&[digit(1), 0]),
-        10..=99 => buf.extend_from_slice(&[digit(10), digit(1), 0]),
-        100..=999 => buf.extend_from_slice(&[digit(100), digit(10), digit(1), 0]),
-        1000..=9999 => buf.extend_from_slice(&[digit(1000), digit(100), digit(10), digit(1), 0]),
-        _ => DecimalString::from_u64(index as u64)
-            .as_cstr()
-            .append_to(buf),
+        0..=9 => buf.extend_from_slice(&[element_type, b'0' + index as u8, 0]),
+        10..=99 => {
+            let [a, b] = DIGIT_PAIRS[index];
+            buf.extend_from_slice(&[element_type, a, b, 0])
+        }
+        100..=999 => {
+            let [b, c] = DIGIT_PAIRS[index % 100];
+            buf.extend_from_slice(&[element_type, b'0' + (index / 100) as u8, b, c, 0])
+        }
+        1000..=9999 => {
+            let ([a, b], [c, d]) = (DIGIT_PAIRS[index / 100], DIGIT_PAIRS[index % 100]);
+            buf.extend_from_slice(&[element_type, a, b, c, d, 0])
+        }
+        _ => {
+            buf.push(element_type);
+            DecimalString::from_u64(index as u64)
+                .as_cstr()
+                .append_to(buf)
+        }
     }
 }
 
 pub(crate) fn write_string(buf: &mut Vec<u8>, s: &str) {
-    buf.extend(&(s.len() as i32 + 1).to_le_bytes());
-    buf.extend(s.as_bytes());
+    buf.extend_from_slice(&(s.len() as i32 + 1).to_le_bytes());
+    buf.extend_from_slice(s.as_bytes());
     buf.push(0);
 }
 
